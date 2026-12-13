@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.rimewhale.inputmethod.RimeWhale</string>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleExecutable</key><string>RimeWhale</string>
+<key>CFBundleName</key><string>RimeWhale</string>
+<key>CFBundleDisplayName</key><string>RimeWhale 鲸输入法</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>CFBundleVersion</key><string>21</string>
+<key>CFBundleShortVersionString</key><string>0.7.4</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>LSUIElement</key><true/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>InputMethodConnectionName</key><string>RimeWhale_Connection</string>
+<key>InputMethodServerControllerClass</key><string>RWInputController</string>
+<key>InputMethodServerDelegateClass</key><string>RWInputController</string>
+<key>TISInputSourceID</key><string>local.rimewhale.inputmethod.RimeWhale</string>
+<key>TISIntendedLanguage</key><string>zh-Hans</string>
+<key>tsInputMethodCharacterRepertoireKey</key><array><string>Hans</string><string>Hant</string><string>Latn</string></array>
+<key>LSBackgroundOnly</key><false/>
+</dict></plist>

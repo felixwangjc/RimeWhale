@@ -1,0 +1,338 @@
+#import "Session.h"
+#import "English.h"
+#import "Jev.h"
+#import "Preferences.h"
+#import "PG200.h"
+#import "Reranker.h"
+#import "AppleModel.h"
+#import <Carbon/Carbon.h>
+
+static RWLearning *learning;
+static IMKServer *server;
+static void configureJev(RWJevProvider provider, NSString *issue, void (^finished)(BOOL));
+
+static OSStatus activateSavedJev(RWJevKeyStore *store) {
+    OSStatus status=errSecSuccess;
+    if ([store readKey:&status allowInteraction:YES].length) return errSecSuccess;
+    return status==errSecSuccess ? errSecItemNotFound : status;
+}
+static BOOL prepareInput(void) {
+    static BOOL ready;
+    if (!ready) {
+        NSString *home=[NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,NSUserDomainMask,YES).firstObject stringByAppendingPathComponent:@"RimeWhale"];
+        NSString *data=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Rime"];
+        ready=[RWEngine startWithData:data user:[home stringByAppendingPathComponent:@"Rime"]];
+        if (ready) learning=[[RWLearning alloc] initWithPath:[home stringByAppendingPathComponent:@"preferences.sqlite3"]];
+    }
+    return ready;
+}
+
+@interface RWInputController : IMKInputController
+@end
+@implementation RWInputController {
+    RWSession *_session;
+    NSMenu *_commandMenu;
+    NSString *_activeApplication;
+}
+- (void)activateServer:(id)sender {
+    [super activateServer:sender];
+    _activeApplication=[NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier copy];
+}
+// InputMethodKit also asks controllers for menus before there is a text client.
+- (RWSession *)sessionForClient:(id)client {
+    if (!_session && client && prepareInput())
+        _session=[[RWSession alloc] initWithClient:client learning:learning panel:[RWPanel new] defaults:NSUserDefaults.standardUserDefaults];
+    return _session;
+}
+- (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
+    return [[self sessionForClient:sender] handle:event];
+}
+- (void)deactivateServer:(id)sender { [_session leave]; _session=nil; [super deactivateServer:sender]; }
+- (void)commitComposition:(id)sender { [_session leave]; }
+- (void)inputControllerWillClose { [_session leave]; _session=nil; [super inputControllerWillClose]; }
+- (NSUInteger)recognizedEvents:(id)sender { return NSEventMaskKeyDown | NSEventMaskFlagsChanged; }
+- (RWSession *)commandSession:(id)sender {
+    id client=[sender isKindOfClass:NSDictionary.class] ? sender[kIMKCommandClientName] : nil;
+    return _session ?: [self sessionForClient:client ?: self.client];
+}
+- (void)chooseAuto:(id)sender { [[self commandSession:sender] setMode:RWAuto]; }
+- (void)chooseChinese:(id)sender { [[self commandSession:sender] setMode:RWChinese]; }
+- (void)chooseDirectEnglish:(id)sender { [[self commandSession:sender] setMode:RWEnglishDirect]; }
+- (void)chooseEnglish:(id)sender { [[self commandSession:sender] setMode:RWEnglish]; }
+- (void)chooseScript:(id)sender {
+    RWSession *session=[self commandSession:sender]; [session setTraditional:!session.traditional];
+}
+- (void)choosePrivate:(id)sender {
+    RWSession *session=[self commandSession:sender]; [session setPrivate:!session.privateMode];
+}
+- (void)showPreferences:(id)sender { RWOpenSettings(); }
+- (void)selectModel:(id)sender { RWOpenConfiguration(@"--configure-local",nil); }
+- (void)selectTypeSafe:(id)sender { RWOpenConfiguration(@"--configure-typesafe",_session.jevIssue); }
+- (void)selectGateway:(id)sender { RWOpenConfiguration(@"--configure-vercel",_session.jevIssue); }
+- (void)disableJev:(id)sender { RWSetJevProvider(NSUserDefaults.standardUserDefaults,RWJevOff); }
+
+static void configureLocalModel(void (^finished)(void)) {
+    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    RWReranker *list=[RWReranker new];
+    [list listLocalModels:^(NSArray<NSString *> *models){
+        [list close];
+        NSAlert *alert=[NSAlert new]; alert.messageText=@"本地模型";
+        BOOL installed=[RWPG200 installed];
+        alert.informativeText=installed ? @"选择 Apple 端侧模型时，PG200 会先提供快速建议。也可选择本机 Ollama 模型。"
+            : @"如需使用 PG200，可点「安装 PG200…」下载本地模型。";
+        NSPopUpButton *choices=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,0,340,28) pullsDown:NO];
+        choices.autoenablesItems=NO;
+        [choices addItemWithTitle:@"离线 · 万象"];
+        [choices addItemWithTitle:installed ? @"本机 · Suzu PG200" : @"本机 · Suzu PG200（待安装）"];
+        [choices itemAtIndex:1].enabled=installed;
+        NSString *appleIssue=RWAppleAvailabilityIssue();
+        [choices addItemWithTitle:appleIssue ? [@"Apple 端侧模型 · " stringByAppendingString:appleIssue] : @"本机 · Apple 端侧模型"];
+        [choices itemAtIndex:2].enabled=appleIssue==nil;
+        [choices addItemWithTitle:installed ? @"本机 · Nova GPT-2 + PG200" : @"本机 · Nova GPT-2"];
+        [choices itemAtIndex:3].enabled=[RWNovaGPT2 installed];
+        if (installed) [choices addItemWithTitle:@"本机 · 仅 Nova GPT-2"];
+        for (NSString *name in models) {
+            [choices addItemWithTitle:[@"Ollama · " stringByAppendingString:name]];
+            choices.lastItem.representedObject=name;
+        }
+        NSString *saved=[defaults stringForKey:@"ollamaModel"];
+        if ([defaults boolForKey:@"pg200Enabled"] && installed) [choices selectItemAtIndex:1];
+        else if ([defaults boolForKey:@"appleModelEnabled"] && !appleIssue) [choices selectItemAtIndex:2];
+        else if ([defaults boolForKey:@"novaEnabled"]) [choices selectItemAtIndex:installed && [defaults boolForKey:@"novaOnly"] ? 4 : 3];
+        else if (saved.length && [models containsObject:saved]) [choices selectItemWithTitle:[@"Ollama · " stringByAppendingString:saved]];
+        alert.accessoryView=choices;
+        [alert addButtonWithTitle:@"切换"]; [alert addButtonWithTitle:@"取消"];
+        [NSApp activateIgnoringOtherApps:YES];
+        if (!installed) [alert addButtonWithTitle:@"安装 PG200…"];
+        NSModalResponse choice=[alert runModal];
+        if (!installed && choice==NSAlertThirdButtonReturn) {
+            NSURL *setup=[NSBundle.mainBundle URLForResource:@"安装本地PG200模型" withExtension:@"command"];
+            if (setup) [NSWorkspace.sharedWorkspace openURL:setup];
+        }
+        if (choice==NSAlertFirstButtonReturn) {
+            NSString *model=choices.selectedItem.representedObject ?: @"";
+            [defaults setBool:choices.indexOfSelectedItem==1 forKey:@"pg200Enabled"];
+            [defaults setBool:choices.indexOfSelectedItem==2 forKey:@"appleModelEnabled"];
+            BOOL solo=installed && choices.indexOfSelectedItem==4;
+            [defaults setBool:solo forKey:@"novaOnly"];
+            [defaults setBool:solo || choices.indexOfSelectedItem==3 forKey:@"novaEnabled"];
+            [defaults setObject:model forKey:@"ollamaModel"];
+            RWSetJevProvider(defaults,RWJevOff);
+        }
+        finished();
+    }];
+}
+static void configureJev(RWJevProvider provider, NSString *issue, void (^finished)(BOOL)) {
+    NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+    NSAlert *alert=[NSAlert new];
+    BOOL gateway=provider==RWJevVercel;
+    NSString *name=gateway ? @"Vercel AI Gateway" : @"TypeSafe";
+    alert.messageText=[NSString stringWithFormat:@"通过 %@ 使用 Jev",name];
+    NSString *info=gateway ? @"启用后，最近的上文、拼码和最多 16 个候选会经 Vercel AI Gateway 发送给 TypeSafe Jev，费用计入 Vercel 账户。" :
+                             @"启用后，最近的上文、拼码和最多 16 个候选会发送给 TypeSafe Jev，费用计入 TypeSafe 账户。";
+    if (RWActiveJevProvider(defaults)==provider && issue.length) info=[info stringByAppendingFormat:@"\n上次请求：%@",issue];
+    alert.informativeText=info;
+    NSSecureTextField *field=[[NSSecureTextField alloc] initWithFrame:NSMakeRect(0,0,330,24)];
+    field.placeholderString=[NSString stringWithFormat:@"%@ API Key（留空使用已保存的密钥）",name];
+    alert.accessoryView=field; [alert.window setInitialFirstResponder:field];
+    [alert addButtonWithTitle:@"保存并启用"]; [alert addButtonWithTitle:@"取消"]; [alert addButtonWithTitle:@"删除此密钥"];
+    [NSApp activateIgnoringOtherApps:YES];
+    [alert.window makeKeyAndOrderFront:nil];
+    NSModalResponse action=[alert runModal];
+    if (action!=NSAlertFirstButtonReturn && action!=NSAlertThirdButtonReturn) {
+        if (finished) finished(NO); return;
+    }
+    BOOL enable=action==NSAlertFirstButtonReturn;
+    NSString *key=[field.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    field.stringValue=@"";
+    if (!enable && RWActiveJevProvider(defaults)==provider) RWSetJevProvider(defaults,RWJevOff);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+        RWJevKeyStore *store=[[RWJevKeyStore alloc] initWithProvider:provider]; OSStatus rc=errSecSuccess;
+        if (!enable) rc=[store removeKey];
+        else if (key.length) rc=[store saveKey:key];
+        if (enable && rc==errSecSuccess) rc=activateSavedJev(store);
+        dispatch_async(dispatch_get_main_queue(),^{
+            if (rc!=errSecSuccess) {
+                NSAlert *failure=[NSAlert new]; failure.messageText=@"Jev 配置未保存";
+                failure.informativeText=rc==errSecItemNotFound ? [NSString stringWithFormat:@"请填写 %@ API Key 后启用。",name] :
+                    [NSString stringWithFormat:@"无法读取钥匙串中的密钥（%d）。请在 macOS 弹出的授权窗口允许鲸输入法访问，或重新填入密钥。",(int)rc];
+                [failure runModal]; if (finished) finished(NO); return;
+            }
+            if (enable) {
+                RWSetJevProvider(defaults,provider);
+                if ([defaults boolForKey:@"privateMode"]) {
+                    NSAlert *paused=[NSAlert new]; paused.messageText=@"已选中 Jev，模型建议仍处于暂停状态";
+                    paused.informativeText=@"可在输入菜单取消勾选「暂停学习和模型建议」。";
+                    [paused runModal];
+                }
+            }
+            if (finished) finished(enable);
+        });
+    });
+}
+- (NSMenu *)menu {
+    if (!_commandMenu) {
+        _commandMenu=[[NSMenu alloc] initWithTitle:[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleName"]];
+        _commandMenu.autoenablesItems=NO;
+        NSArray *titles=@[@"设置…",@"",@"中英自动",@"中文",@"智能英文",@"英文直通",@"繁體輸出",@"暂停学习和模型建议",@"本地模型…",@"云端 Jev · TypeSafe 直连…",@"云端 Jev · Vercel AI Gateway…",@"关闭云端建议"];
+        SEL actions[]={@selector(showPreferences:),NULL,@selector(chooseAuto:),@selector(chooseChinese:),@selector(chooseEnglish:),@selector(chooseDirectEnglish:),@selector(chooseScript:),@selector(choosePrivate:),@selector(selectModel:),@selector(selectTypeSafe:),@selector(selectGateway:),@selector(disableJev:)};
+        for (NSUInteger i=0;i<titles.count;i++) {
+            if (i==1 || i==6 || i==8) [_commandMenu addItem:NSMenuItem.separatorItem];
+            NSMenuItem *item=[_commandMenu addItemWithTitle:titles[i] action:actions[i] keyEquivalent:@""];
+            item.target=actions[i] ? self : nil;
+            item.enabled=actions[i]!=NULL;
+        }
+    }
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    RWJevProvider provider=RWActiveJevProvider(d);
+    RWMode mode=_session ? _session.mode : RWModeForApplication(_activeApplication,d);
+    for (NSMenuItem *item in _commandMenu.itemArray) {
+        if (item.separatorItem) continue;
+        SEL action=item.action;
+        if (!action) { item.title=RWModelStatus(d); continue; }
+        BOOL checked=(action==@selector(chooseAuto:) && mode==RWAuto) ||
+            (action==@selector(chooseChinese:) && mode==RWChinese) ||
+            (action==@selector(chooseEnglish:) && mode==RWEnglish) ||
+            (action==@selector(chooseDirectEnglish:) && mode==RWEnglishDirect) ||
+            (action==@selector(chooseScript:) && [d boolForKey:@"traditional"]) ||
+            (action==@selector(choosePrivate:) && [d boolForKey:@"privateMode"]) ||
+            (action==@selector(selectTypeSafe:) && provider==RWJevTypeSafe) ||
+            (action==@selector(selectGateway:) && provider==RWJevVercel) ||
+            (action==@selector(disableJev:) && provider==RWJevOff);
+        item.state=checked ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    return _commandMenu;
+}
+@end
+
+int RWTests(NSString *dataDir);
+int RWTypingTest(NSString *dataDir);
+int RWEnglishBenchmark(NSString *dataDir);
+int RWGenerationBenchmark(NSString *dataDir,NSString *model);
+int RWModelTest(NSString *model);
+int RWModelSessionTest(NSString *dataDir, NSString *model);
+int RWNativeTest(RWLearning *learning);
+int RWEvaluate(NSString *dataDir,NSString *file,NSString *model,BOOL offline,BOOL native);
+int RWJevTests(NSString *dataDir);
+int RWKeyTest(void);
+int RWPG200Tests(NSString *dataDir);
+int RWBenchmarkContext(NSString *route);
+int main(int argc, const char **argv) {
+    @autoreleasepool {
+        NSString *data=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Rime"];
+        if (argc==3 && !strcmp(argv[1],"--benchmark-context")) return RWBenchmarkContext(@(argv[2]));
+        if (argc==3 && !strcmp(argv[1],"--test-generation")) return RWGenerationBenchmark(data,@(argv[2]));
+        BOOL preferences=argc==2 && !strcmp(argv[1],"--settings");
+        BOOL local=argc==2 && !strcmp(argv[1],"--configure-local");
+        if (preferences || local || ((argc==2 || argc==3) && (!strcmp(argv[1],"--configure-typesafe") || !strcmp(argv[1],"--configure-vercel")))) {
+            RWJevProvider provider=!strcmp(argv[1],"--configure-typesafe") ? RWJevTypeSafe : RWJevVercel;
+            [NSApplication sharedApplication];
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+            NSMenu *main=[NSMenu new], *edit=[[NSMenu alloc] initWithTitle:@"编辑"];
+            NSMenuItem *item=[main addItemWithTitle:@"编辑" action:nil keyEquivalent:@""];
+            [edit addItemWithTitle:@"粘贴" action:@selector(paste:) keyEquivalent:@"v"];
+            [edit addItemWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@"a"];
+            item.submenu=edit; NSApp.mainMenu=main;
+            dispatch_async(dispatch_get_main_queue(),^{
+                [NSApp activateIgnoringOtherApps:YES];
+                if (preferences) { RWShowPreferences(); exit(0); }
+                if (local) { configureLocalModel(^{ exit(0); }); return; }
+                configureJev(provider,argc==3 ? @(argv[2]) : nil,^(BOOL enabled){
+                    [NSUserDefaults.standardUserDefaults synchronize];
+                    exit(enabled ? 0 : 2);
+                });
+            });
+            [NSApp run];
+            return 2;
+        }
+        if (argc==2 && !strcmp(argv[1],"--activate-saved-typesafe")) {
+            RWJevKeyStore *store=[[RWJevKeyStore alloc] initWithProvider:RWJevTypeSafe];
+            OSStatus status=activateSavedJev(store);
+            if (status!=errSecSuccess) {
+                fprintf(stderr,"TypeSafe Keychain access returned %d\n",(int)status);
+                return 2;
+            }
+            RWSetJevProvider(NSUserDefaults.standardUserDefaults,RWJevTypeSafe);
+            puts("TypeSafe Jev selected and saved Keychain credential readable");
+            return 0;
+        }
+        if ((argc==3 || argc==4) && !strcmp(argv[1],"--evaluate"))
+            return RWEvaluate(data,@(argv[2]),argc==4 ? @(argv[3]) : nil,NO,NO);
+        if (argc==3 && !strcmp(argv[1],"--evaluate-offline")) return RWEvaluate(data,@(argv[2]),nil,YES,NO);
+        if (argc==3 && !strcmp(argv[1],"--evaluate-nova-only")) return RWEvaluate(data,@(argv[2]),@"@nova-only",NO,YES);
+        if (argc==3 && !strcmp(argv[1],"--evaluate-nova")) return RWEvaluate(data,@(argv[2]),@"@nova",NO,YES);
+        if (argc==3 && !strcmp(argv[1],"--evaluate-apple")) return RWEvaluate(data,@(argv[2]),RWAppleModelID,NO,YES);
+        if (argc==3 && !strcmp(argv[1],"--evaluate-pg200")) return RWEvaluate(data,@(argv[2]),nil,NO,YES);
+        if (argc==2 && !strcmp(argv[1],"--pg200-test")) return RWPG200Tests(data);
+        if (argc==2 && !strcmp(argv[1],"--offline-test")) return RWModelSessionTest(data,@"");
+        if (argc==3 && !strcmp(argv[1],"--model-test")) return RWModelTest(@(argv[2]));
+        if (argc==3 && !strcmp(argv[1],"--model-session-test")) return RWModelSessionTest(data,@(argv[2]));
+        if (argc==2 && !strcmp(argv[1],"--jev-test")) return RWJevTests(data);
+        if (argc==2 && !strcmp(argv[1],"--keychain-test")) return RWKeyTest();
+        if (argc==2 && !strcmp(argv[1],"--self-test")) return RWTests(data);
+        if (argc==2 && !strcmp(argv[1],"--english-benchmark")) return RWEnglishBenchmark(data);
+        if (argc==2 && !strcmp(argv[1],"--typing-test")) return RWTypingTest(data);
+        if (argc==2 && !strcmp(argv[1],"--native-test")) {
+            [NSApplication sharedApplication];
+            NSString *temp=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+            if (![RWEngine startWithData:data user:temp]) return 1;
+            learning=[[RWLearning alloc] initWithPath:[temp stringByAppendingPathComponent:@"test.sqlite3"]];
+            server=[[IMKServer alloc] initWithName:[@"RimeWhale_Test_" stringByAppendingString:NSUUID.UUID.UUIDString] bundleIdentifier:NSBundle.mainBundle.bundleIdentifier];
+            int result=server ? RWNativeTest(learning) : 2;
+            learning=nil;
+            [[NSFileManager defaultManager] removeItemAtPath:temp error:nil];
+            return result;
+        }
+        if (argc==2 && !strcmp(argv[1],"--list-ollama-models")) {
+            __block BOOL done=NO;
+            __block BOOL success=NO;
+            RWReranker *list=[RWReranker new];
+            [list listLocalModels:^(NSArray<NSString *> *models){
+                success=models!=nil;
+                for (NSString *name in models) puts(name.UTF8String);
+                done=YES;
+            }];
+            NSDate *until=[NSDate dateWithTimeIntervalSinceNow:3];
+            while (!done && until.timeIntervalSinceNow>0)
+                [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:until];
+            [list close];
+            return success ? 0 : 2;
+        }
+        if (argc==2 && !strcmp(argv[1],"--register")) {
+            OSStatus s=TISRegisterInputSource((__bridge CFURLRef)NSBundle.mainBundle.bundleURL);
+            if (s) { fprintf(stderr,"TISRegisterInputSource: %d\n",(int)s); return 1; }
+            NSString *bundleID=NSBundle.mainBundle.bundleIdentifier;
+            NSDictionary *parentQuery=@{(__bridge NSString *)kTISPropertyInputSourceID:bundleID};
+            NSArray *parents=CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)parentQuery,true));
+            for (id source in parents) {
+                TISInputSourceRef ref=(__bridge TISInputSourceRef)source;
+                if (TISGetInputSourceProperty(ref,kTISPropertyInputSourceIsEnableCapable)==kCFBooleanTrue)
+                    TISEnableInputSource(ref);
+            }
+            NSString *modeID=[bundleID stringByAppendingString:@".Bilingual"];
+            NSDictionary *query=@{(__bridge NSString *)kTISPropertyInputSourceID:modeID};
+            NSArray *list=CFBridgingRelease(TISCreateInputSourceList((__bridge CFDictionaryRef)query,true));
+            BOOL enabled=NO;
+            for (id source in list) {
+                TISInputSourceRef ref=(__bridge TISInputSourceRef)source;
+                if (TISGetInputSourceProperty(ref,kTISPropertyInputSourceIsEnableCapable)==kCFBooleanTrue)
+                    enabled|=TISEnableInputSource(ref)==noErr;
+                enabled|=TISGetInputSourceProperty(ref,kTISPropertyInputSourceIsEnabled)==kCFBooleanTrue;
+            }
+            return enabled ? 0 : 2;
+        }
+        [NSApplication sharedApplication];
+        server=[[IMKServer alloc] initWithName:@"RimeWhale_Connection" bundleIdentifier:NSBundle.mainBundle.bundleIdentifier];
+        if (!server) return 2;
+        [NSDistributedNotificationCenter.defaultCenter addObserverForName:RWModelSettingsChanged
+            object:NSBundle.mainBundle.bundleIdentifier queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note){
+                NSNumber *senderPID=note.userInfo[@"pid"];
+                if ([senderPID isKindOfClass:NSNumber.class] && senderPID.intValue==NSProcessInfo.processInfo.processIdentifier) return;
+                NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
+                [defaults synchronize];
+                [NSNotificationCenter.defaultCenter postNotificationName:RWModelSettingsChanged object:defaults];
+            }];
+        [NSApp run];
+    }
+    return 0;
+}

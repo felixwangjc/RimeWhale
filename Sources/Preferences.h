@@ -1,0 +1,12 @@
+#import <Cocoa/Cocoa.h>
+
+NSUInteger RWCandidatesPerPage(NSUserDefaults *defaults);
+BOOL RWSentenceSuggestionsEnabled(NSUserDefaults *defaults);
+BOOL RWAutoEnglish(NSUserDefaults *defaults);
+BOOL RWFuzzyEnabled(NSUserDefaults *defaults);
+BOOL RWPG200AutoFirst(NSUserDefaults *defaults);
+BOOL RWJevAutoFirst(NSUserDefaults *defaults);
+NSString *RWModelStatus(NSUserDefaults *defaults);
+void RWOpenConfiguration(NSString *option, NSString *issue);
+void RWOpenSettings(void);
+void RWShowPreferences(void);

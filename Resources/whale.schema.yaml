@@ -1,0 +1,36 @@
+schema:
+  schema_id: whale
+  name: RimeWhale
+  version: "0.1"
+engine:
+  processors: [speller, selector, navigator, express_editor]
+  segmentors: [abc_segmentor, fallback_segmentor]
+  translators: [script_translator]
+  filters: [simplifier@traditionalize, uniquifier]
+switches:
+  - name: traditional
+    states: [简, 繁]
+speller:
+  alphabet: abcdefghijklmnopqrstuvwxyz
+  delimiter: " '"
+translator:
+  dictionary: rime_ice
+  prism: rime_ice
+  enable_user_dict: false
+  enable_word_completion: true
+  enable_sentence: true
+  contextual_suggestions: false
+  max_homophones: 24
+traditionalize:
+  option_name: traditional
+  opencc_config: s2t.json
+menu:
+  page_size: 9
+grammar:
+  language: wanxiang-lts-zh-hans
+  collocation_min_length: 2
+  collocation_max_length: 6
+  collocation_penalty: -14
+  non_collocation_penalty: -6
+  weak_collocation_penalty: -100
+  rear_penalty: -18

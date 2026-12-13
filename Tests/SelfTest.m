@@ -1,0 +1,1212 @@
+// Exercises the same composition/event handler that InputMethodKit calls.
+// The host implements marked text, UTF-16 ranges and normal backspace delivery.
+#import "Session.h"
+#import "English.h"
+#import "Preferences.h"
+#import "Shortcuts.h"
+#import "Updates.h"
+#import "Reranker.h"
+#import "AppleModel.h"
+#import "Offline.h"
+#import "PG200.h"
+#import "Jev.h"
+#import <sqlite3.h>
+#define CHECK(expr) do { if (!(expr)) { fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#expr); return 1; } } while(0)
+
+@interface RWSession (BenchmarkRecommendations)
+- (void)applyIndex:(NSInteger)n baseline:(NSArray<RWCandidate *> *)base alternative:(BOOL)alternative mayLead:(BOOL)mayLead;
+@end
+
+@interface RWTestHost : NSObject
+@property NSMutableString *document;
+@property NSRange markedRange, selectedRange;
+@property NSString *bundleIdentifier;
+@end
+@implementation RWTestHost
+- (NSInteger)length { return (NSInteger)_document.length; }
+- (instancetype)init {
+    if ((self=[super init])) {
+        _document=[NSMutableString new]; _markedRange=NSMakeRange(NSNotFound,0);
+        _bundleIdentifier=@"test.editor";
+    }
+    return self;
+}
+- (void)setMarkedText:(id)text selectionRange:(NSRange)selection replacementRange:(NSRange)range {
+    if (range.location==NSNotFound) range=_markedRange.location==NSNotFound ? _selectedRange : _markedRange;
+    [_document replaceCharactersInRange:range withString:text];
+    _markedRange=[text length] ? NSMakeRange(range.location,[text length]) : NSMakeRange(NSNotFound,0);
+    _selectedRange=NSMakeRange(range.location+selection.location,selection.length);
+}
+- (void)insertText:(NSString *)text replacementRange:(NSRange)range {
+    [self setMarkedText:text selectionRange:NSMakeRange(text.length,0) replacementRange:range];
+    _markedRange=NSMakeRange(NSNotFound,0);
+}
+- (NSAttributedString *)attributedSubstringFromRange:(NSRange)range {
+    return [[NSAttributedString alloc] initWithString:[_document substringWithRange:range]];
+}
+@end
+static BOOL press(RWSession *s, RWTestHost *host, NSString *chars, int key, NSUInteger mods) {
+    NSEvent *e=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:mods timestamp:0 windowNumber:0 context:nil characters:chars charactersIgnoringModifiers:chars isARepeat:NO keyCode:key];
+    BOOL handled=[s handle:e];
+    if (!handled && (key==51 || key==117)) {
+        NSRange r=host.selectedRange;
+        if (!r.length) {
+            if ((key==51 && !r.location) || (key==117 && r.location>=host.document.length)) return handled;
+            r=[host.document rangeOfComposedCharacterSequenceAtIndex:r.location-(key==51 ? 1 : 0)];
+        }
+        [host.document deleteCharactersInRange:r]; host.selectedRange=NSMakeRange(r.location,0);
+    } else if (!handled && chars.length && !mods && key!=51) [host insertText:chars replacementRange:NSMakeRange(NSNotFound,0)];
+    return handled;
+}
+static void type(RWSession *s,RWTestHost *host,NSString *text) {
+    for (NSUInteger i=0;i<text.length;i++) press(s,host,[text substringWithRange:NSMakeRange(i,1)],0,0);
+}
+static BOOL choose(RWSession *s,RWTestHost *host,NSString *text) {
+    NSUInteger n=[[s.choices valueForKey:@"text"] indexOfObject:text];
+    if (n==NSNotFound) return NO;
+    for (NSUInteger i=0;i<n/5;i++) press(s,host,@"",121,0);
+    return press(s,host,[@(1+n%5) stringValue],18+(int)(n%5),0);
+}
+static void flags(RWSession *session, unsigned short key, NSEventModifierFlags mods) {
+    [session handle:[NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint modifierFlags:mods timestamp:0 windowNumber:0 context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:key]];
+}
+@interface RWGlossPanel : RWPanel
+@property NSArray *rows, *details;
+@property(copy) void (^selectRow)(NSUInteger,BOOL);
+@end
+@implementation RWGlossPanel
+- (void)show:(NSArray *)words details:(NSArray *)details translations:(NSIndexSet *)translations
+   highlight:(NSUInteger)highlight info:(NSString *)info caret:(NSRect)caret click:(void (^)(NSUInteger,BOOL))click {
+    self.rows=words; self.details=details; self.selectRow=click;
+}
+@end
+static int glossTests(void) {
+    NSString *suite=[@"test.rimewhale.gloss." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [d setBool:YES forKey:@"privateMode"];
+    RWTestHost *host=[RWTestHost new];
+    RWGlossPanel *panel=[RWGlossPanel new];
+    RWSession *s=[[RWSession alloc] initWithClient:(id)host learning:nil panel:panel defaults:d];
+    [s setMode:RWEnglish];
+    type(s,host,@"apple");
+    CHECK([panel.details.firstObject containsString:@"苹果"]);
+    CHECK([RWEnglishGloss(@"Algorithm") containsString:@"算法"]);
+    panel.selectRow(0,NO); CHECK([host.document isEqual:@"apple"]);
+    [s setMode:RWChinese];
+    CHECK([RWChineseGloss(@"郵箱") isEqual:@"mailbox"]);
+    CHECK([RWChineseGloss(@"油箱") isEqual:@"fuel tank"]);
+    CHECK([RWChineseGloss(@"電腦") isEqual:@"computer"]);
+    type(s,host,@"pingguo");
+    CHECK([panel.rows.firstObject isEqual:@"苹果"] && [panel.details.firstObject isEqual:@"apple"]);
+    panel.selectRow(0,YES); CHECK([host.document isEqual:@"appleapple"]);
+    [s setMode:RWAuto]; type(s,host,@"suanfa");
+    CHECK([panel.details.firstObject isEqual:@"algorithm"]);
+    CHECK(press(s,host,@"\r",36,NSEventModifierFlagOption) && [host.document hasSuffix:@"applealgorithm"]);
+    type(s,host,@"zidong"); CHECK(press(s,host,@" ",49,0) && [host.document hasSuffix:@"自动"]);
+    [s leave]; [d removePersistentDomainForName:suite];
+    puts("PASS: inline English and Chinese glosses, traditional lookup, homophones, translation click and Option-Return.");
+    return 0;
+}
+static int sessionTests(NSString *dir) {
+    NSString *db=[dir stringByAppendingPathComponent:@"test.sqlite3"];
+    RWLearning *learning=[[RWLearning alloc] initWithPath:db];
+    CHECK(learning);
+    RWTestHost *host=[RWTestHost new];
+    NSString *suite=[@"test.rimewhale." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *defaults=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [defaults setBool:NO forKey:RWJevEnabled];
+    RWSession *s=[[RWSession alloc] initWithClient:(id)host learning:learning panel:nil defaults:defaults];
+    [s setMode:RWChinese];
+    flags(s,56,NSEventModifierFlagShift); flags(s,56,0); CHECK(s.mode==RWEnglish);
+    [defaults setObject:@{@"brb":@"be right back"} forKey:@"englishExpansions"];
+    for (NSArray *sample in @[@[@"conectivity",@"connectivity"],@[@"kerrage",@"courage"],@[@"cerrage",@"courage"],
+                               @[@"aosome",@"awesome"],@[@"ausome",@"awesome"],@[@"suanfa",@"algorithm"],@[@"brb",@"be right back"]]) {
+        type(s,host,sample[0]);
+        NSUInteger rank=[[s.choices valueForKey:@"text"] indexOfObject:sample[1]];
+        fprintf(stderr,"English %s → %s: rank %ld\n",[sample[0] UTF8String],[sample[1] UTF8String],rank==NSNotFound ? -1L : (long)rank+1);
+        CHECK(choose(s,host,sample[1]));
+        CHECK([host.document hasSuffix:sample[1]] && host.markedRange.location==NSNotFound);
+    }
+    CHECK([RWEnglishDefinition(@"algorithm") containsString:@"算法"]);
+    type(s,host,@"hell"); CHECK([s.choices.firstObject.text isEqual:@"hell"]);
+    CHECK(choose(s,host,@"hello") && [host.document hasSuffix:@"hello"]);
+    CHECK(!press(s,host,@" ",49,0) && [host.document hasSuffix:@"hello "]);
+    type(s,host,@"Hello"); press(s,host,@" ",49,0); CHECK([host.document hasSuffix:@"hello Hello"]);
+    type(s,host,@"brb"); press(s,host,@"\r",36,0); CHECK([host.document hasSuffix:@"be right back"]);
+    type(s,host,@"brb"); press(s,host,@"",48,0); CHECK([host.document hasSuffix:@"be right backbe right back"]);
+    for (NSNumber *pageSize in @[@3,@5,@9]) {
+        [defaults setInteger:pageSize.integerValue forKey:@"candidatesPerPage"];
+        type(s,host,@"pro");
+        NSUInteger count=pageSize.unsignedIntegerValue;
+        CHECK(s.choices.count>count);
+        NSString *nextWord=s.choices[count].text;
+        NSString *marked=host.document.copy;
+        CHECK(press(s,host,@",",43,0));
+        CHECK(press(s,host,@".",47,0) && press(s,host,@"，",43,0));
+        CHECK(press(s,host,@"。",47,0) && press(s,host,@",",43,0));
+        CHECK(press(s,host,@".",47,0) && [host.document isEqual:marked]);
+        CHECK(press(s,host,@"1",18,0) && [host.document hasSuffix:nextWord]);
+        CHECK(!press(s,host,@".",47,0) && [host.document hasSuffix:@"."]);
+    }
+    [defaults setInteger:5 forKey:@"candidatesPerPage"];
+    type(s,host,@"RimeWhaleTestWord"); press(s,host,@".",47,0);
+    CHECK([host.document hasSuffix:@"RimeWhaleTestWord."]);
+    type(s,host,@"brb"); press(s,host,@"",53,0); CHECK([host.document hasSuffix:@"RimeWhaleTestWord."]);
+    [host.document setString:@""]; host.selectedRange=NSMakeRange(0,0);
+    flags(s,60,NSEventModifierFlagShift); flags(s,60,0); CHECK(s.mode==RWChinese);
+    flags(s,56,NSEventModifierFlagShift); press(s,host,@"A",0,NSEventModifierFlagShift); flags(s,56,0);
+    CHECK(s.mode==RWChinese); [s cancel];
+    type(s,host,@"shi"); NSUInteger size=RWCandidatesPerPage(defaults);
+    CHECK(s.choices.count>size); NSString *secondPage=s.choices[size].text;
+    CHECK(press(s,host,@".",47,0) && press(s,host,@",",43,0) && press(s,host,@"。",47,0));
+    CHECK(press(s,host,@"1",18,0) && [host.document isEqual:secondPage]);
+    CHECK(press(s,host,@",",43,0) && [host.document hasSuffix:@"，"]);
+    [host.document setString:@""]; host.selectedRange=NSMakeRange(0,0); [s leave]; [s setMode:RWAuto];
+    type(s,host,@"zidng"); press(s,host,@"",123,0); press(s,host,@"",123,0);
+    CHECK(host.selectedRange.location==3); type(s,host,@"o");
+    CHECK([host.document isEqual:@"zidong"] && host.selectedRange.location==4);
+    CHECK([s.choices.firstObject.text isEqual:@"自动"]);
+    press(s,host,@"",115,0); press(s,host,@"",117,0); type(s,host,@"z");
+    CHECK([host.document isEqual:@"zidong"]);
+    press(s,host,@"",119,0); press(s,host,@"",123,0); press(s,host,@"",51,0);
+    CHECK([host.document isEqual:@"zidog"]); type(s,host,@"n");
+    CHECK(press(s,host,@" ",49,0) && [host.document isEqual:@"自动"]);
+    for (NSArray *sample in @[@[@"woyongpythonxiedaima",@"我用python写代码"],@[@"dakaigithub",@"打开github"],@[@"pythonhenhao",@"python很好"]]) {
+        [s leave]; type(s,host,sample[0]);
+        CHECK([s.choices.firstObject.text isEqual:sample[1]]);
+        CHECK(press(s,host,@" ",49,0) && [host.document hasSuffix:sample[1]]);
+    }
+    [s leave]; type(s,host,@"you"); CHECK(!s.choices.firstObject.english && [[s.choices valueForKey:@"text"] indexOfObject:@"you"]>=4);
+    [s cancel]; [host.document setString:@""]; host.selectedRange=NSMakeRange(0,0);
+    type(s,host,@"hello"); press(s,host,@" ",49,0); type(s,host,@"you");
+    CHECK(!s.choices.firstObject.english && [[s.choices valueForKey:@"text"] indexOfObject:@"you"]>=4);
+    [s cancel]; type(s,host,@"hello"); press(s,host,@" ",49,0); press(s,host,@" ",49,0); type(s,host,@"you");
+    CHECK([s.choices.firstObject.text isEqual:@"you"]);
+    [s cancel]; [defaults setBool:NO forKey:@"autoEnglish"]; type(s,host,@"hello");
+    CHECK(!s.choices.firstObject.english);
+    [defaults setBool:YES forKey:@"autoEnglish"]; [s cancel]; [host.document setString:@""]; host.selectedRange=NSMakeRange(0,0);
+    NSArray *samples=@[@"ganj",@"ganjin",@"ganjue",@"jintiantianqi",@"woyong",@"hello"];
+    NSMutableArray<NSNumber *> *latencies=[NSMutableArray array];
+    for (int round=0;round<8;round++) {
+        for (NSString *sample in samples) {
+            for (NSUInteger i=0;i<sample.length;i++) {
+                NSString *letter=[sample substringWithRange:NSMakeRange(i,1)];
+                double start=NSProcessInfo.processInfo.systemUptime;
+                press(s,host,letter,0,0);
+                if (round) [latencies addObject:@(1000*(NSProcessInfo.processInfo.systemUptime-start))];
+            }
+            [s cancel];
+        }
+    }
+    [latencies sortUsingSelector:@selector(compare:)];
+    printf("Warm local session, %lu key events, p50 %.2f ms, p95 %.2f ms (text host, excluding window paint).\n",
+           (unsigned long)latencies.count,[latencies[latencies.count/2] doubleValue],[latencies[latencies.count*95/100] doubleValue]);
+    type(s,host,@"ganjin"); CHECK([s.choices.firstObject.text isEqual:@"赶紧"]); [s cancel];
+    type(s,host,@"ganj"); CHECK([s.choices.firstObject.text isEqual:@"感觉"]);
+    CHECK(choose(s,host,@"感觉")); CHECK([host.document isEqual:@"感觉"]);
+    press(s,host,@"",51,0); press(s,host,@"",51,0); CHECK(!host.document.length);
+    type(s,host,@"ganj"); CHECK(choose(s,host,@"赶紧")); CHECK([host.document isEqual:@"赶紧"]);
+    RWLearning *reopened=[[RWLearning alloc] initWithPath:db];
+    RWEngine *e=[RWEngine new]; for (char *p="ganj";*p;p++) [e key:*p];
+    CHECK([[[reopened rank:e.choices code:@"ganj" script:NO cue:nil] firstObject].text isEqual:@"赶紧"]);
+    sqlite3 *conn; sqlite3_stmt *query=NULL; sqlite3_open(db.fileSystemRepresentation,&conn);
+    sqlite3_prepare_v2(conn,"SELECT score FROM choice_evidence WHERE word='感觉' AND code='ganj'",-1,&query,NULL);
+    CHECK(sqlite3_step(query)==SQLITE_ROW && sqlite3_column_double(query,0)<0);
+    sqlite3_finalize(query);
+    [s setTraditional:YES]; type(s,host,@"ganjue"); CHECK([s.choices.firstObject.text isEqual:@"感覺"]);
+    press(s,host,@" ",49,0); CHECK([host.document hasSuffix:@"感覺"]);
+    [s setTraditional:NO]; type(s,host,@"hello"); CHECK(s.choices.firstObject.english);
+    press(s,host,@" ",49,0); CHECK([host.document hasSuffix:@"hello"]);
+    type(s,host,@"woyongAPI"); press(s,host,@" ",49,0); CHECK([host.document hasSuffix:@"我用API"]);
+    type(s,host,@"nihao"); press(s,host,@"",53,0); CHECK(![host.document hasSuffix:@"nihao"]);
+    type(s,host,@"RimeWhale"); press(s,host,@"\r",36,0); CHECK([host.document hasSuffix:@"RimeWhale"]);
+    [defaults setInteger:0 forKey:@"languageShortcutV2"];
+    RWMode beforeShift=s.mode;
+    flags(s,56,NSEventModifierFlagShift); flags(s,56,0); CHECK(s.mode==beforeShift);
+    CHECK(press(s,host,@" ",49,NSEventModifierFlagControl|NSEventModifierFlagOption)); CHECK(s.mode==RWEnglish);
+    type(s,host,@"Hi"); CHECK([host.document hasSuffix:@"Hi"]);
+    RWSession *next=[[RWSession alloc] initWithClient:(id)host learning:learning panel:nil defaults:defaults];
+    CHECK(next.mode==RWEnglish);
+    [s setMode:RWChinese];
+    [s setPrivate:YES]; type(s,host,@"pingguo"); press(s,host,@" ",49,0);
+    sqlite3_prepare_v2(conn,"SELECT count(*) FROM choice_evidence WHERE code='pingguo'",-1,&query,NULL);
+    CHECK(sqlite3_step(query)==SQLITE_ROW && sqlite3_column_int(query,0)==0); sqlite3_finalize(query); sqlite3_close(conn);
+    RWRepair *repair=[[RWRepair alloc] initWithWord:@"感觉" code:@"ganj" start:7];
+    CHECK(![repair expectBackspaceAt:NSMakeRange(11,0) remainingText:@"感觉"]);
+    CHECK(![repair expectBackspaceAt:NSMakeRange(9,0) remainingText:@"错词"]);
+    CHECK([repair expectBackspaceAt:NSMakeRange(9,0) remainingText:@"感觉"]);
+    CHECK(![repair readyAt:NSMakeRange(7,0)]); // partial deletion gives no negative feedback
+    CHECK([repair expectBackspaceAt:NSMakeRange(8,0) remainingText:@"感"]);
+    CHECK(![repair readyAt:NSMakeRange(8,0)] && [repair readyAt:NSMakeRange(7,0)]);
+    [s setPrivate:NO];
+    for (int i=0;i<2;i++) {
+        type(s,host,@"ganjin"); CHECK(choose(s,host,@"赶紧"));
+        press(s,host,@"",51,0); press(s,host,@"",51,0);
+        type(s,host,@"ganjue"); CHECK(choose(s,host,@"感觉"));
+    }
+    type(s,host,@"ganjin"); CHECK([s.choices.firstObject.text isEqual:@"感觉"]);
+    [s cancel]; type(s,host,@"zidong"); CHECK([s.choices.firstObject.text isEqual:@"自动"]);
+    [s cancel]; [s setTraditional:YES]; type(s,host,@"zidong"); CHECK([s.choices.firstObject.text isEqual:@"自動"]);
+    [s cancel]; [s setTraditional:NO]; type(s,host,@"zongguo");
+    CHECK([[s.choices valueForKey:@"text"] containsObject:@"中国"]);
+    [s cancel]; type(s,host,@"shi"); CHECK(s.choices.count>45);
+    [defaults setInteger:9 forKey:@"candidatesPerPage"]; CHECK(RWCandidatesPerPage(defaults)==9);
+    NSString *ninth=s.choices[8].text; CHECK(press(s,host,@"9",25,0)); CHECK([host.document hasSuffix:ninth]);
+    CHECK(press(s,host,@".",47,NSEventModifierFlagControl|NSEventModifierFlagOption));
+    press(s,host,@".",47,0); CHECK([host.document hasSuffix:@"."]);
+    CHECK(press(s,host,@".",47,NSEventModifierFlagControl|NSEventModifierFlagOption));
+    press(s,host,@".",47,0); CHECK([host.document hasSuffix:@"。"]);
+    [s cancel]; [s leave]; [defaults removePersistentDomainForName:suite];
+    return 0;
+}
+static int adaptiveTests(NSString *dir) {
+    NSString *path=[dir stringByAppendingPathComponent:@"adaptive.sqlite3"];
+    RWLearning *learning=[[RWLearning alloc] initWithPath:path];
+    sqlite3 *db=NULL;
+    CHECK(sqlite3_open(path.fileSystemRepresentation,&db)==SQLITE_OK);
+    // Reproduce the three legacy zidong weights seen in the 0.4.1 profile.
+    CHECK(sqlite3_exec(db,"INSERT INTO preference VALUES "
+                       "(0,'zidong','自东',5.991,0,strftime('%s','now')),"
+                       "(0,'zidong','配置',3,1,strftime('%s','now')),"
+                       "(0,'zidong','自动',0.008,0,strftime('%s','now'))",NULL,NULL,NULL)==SQLITE_OK);
+    NSString *suite=[@"test.rimewhale.adaptive." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [d setBool:NO forKey:RWJevEnabled];
+    RWTestHost *h=[RWTestHost new];
+    RWSession *s=[[RWSession alloc] initWithClient:(id)h learning:learning panel:nil defaults:d];
+    for (NSUInteger i=0;i<8;i++) {
+        [s leave]; type(s,h,@"zidong"); CHECK([s.choices.firstObject.text isEqual:@"自动"]);
+        if (i%2) [s finish]; else CHECK(press(s,h,@" ",49,0));
+    }
+    sqlite3_stmt *query=NULL;
+    CHECK(sqlite3_prepare_v2(db,"SELECT count(*) FROM choice_evidence",-1,&query,NULL)==SQLITE_OK);
+    CHECK(sqlite3_step(query)==SQLITE_ROW && sqlite3_column_int(query,0)==0);
+    sqlite3_finalize(query); sqlite3_close(db);
+
+    for (NSUInteger i=0;i<2;i++) {
+        [s leave]; type(s,h,@"qiche"); CHECK(press(s,h,@" ",49,0));
+        type(s,h,@"youxiang"); CHECK([s.choices.firstObject.text isEqual:@"邮箱"]);
+        CHECK(choose(s,h,@"油箱"));
+    }
+    // Reopen, alternate contexts, and check a deliberate habit survives only in its context.
+    [s leave];
+    learning=[[RWLearning alloc] initWithPath:path];
+    s=[[RWSession alloc] initWithClient:(id)h learning:learning panel:nil defaults:d];
+    type(s,h,@"qiche"); CHECK(press(s,h,@" ",49,0)); type(s,h,@"youxiang");
+    CHECK([s.choices.firstObject.text isEqual:@"油箱"] && s.choices.firstObject.habitual);
+    NSUInteger mail=[[s.choices valueForKey:@"text"] indexOfObject:@"邮箱"];
+    CHECK(mail!=NSNotFound && ![s canPromoteCandidateAtIndex:mail]);
+    CHECK(press(s,h,@" ",49,0) && [h.document hasSuffix:@"汽车油箱"]);
+    [s leave]; type(s,h,@"dianzi"); CHECK(choose(s,h,@"电子")); type(s,h,@"youxiang");
+    CHECK([s.choices.firstObject.text isEqual:@"邮箱"] && !s.choices.firstObject.habitual);
+    [s cancel]; type(s,h,@"youxiang"); CHECK([s.choices.firstObject.text isEqual:@"邮箱"]);
+    [s cancel]; type(s,h,@"qiche"); CHECK(press(s,h,@" ",49,0));
+    [h.document replaceCharactersInRange:NSMakeRange(h.document.length-2,2) withString:@"邮件"];
+    type(s,h,@"youxiang"); CHECK([s.choices.firstObject.text isEqual:@"邮箱"]);
+    [s cancel]; [s setPrivate:YES]; type(s,h,@"qiche"); CHECK(press(s,h,@" ",49,0));
+    type(s,h,@"youxiang"); CHECK([s.choices.firstObject.text isEqual:@"邮箱"]);
+    [s setPrivate:NO];
+    type(s,h,@"lihua");
+    NSArray *words=[s.choices valueForKey:@"text"];
+    CHECK([s canPromoteCandidateAtIndex:[words indexOfObject:@"李华"]]);
+    CHECK([words containsObject:@"里"] && ![s canPromoteCandidateAtIndex:[words indexOfObject:@"里"]]);
+    [s cancel]; type(s,h,@"zongguo"); words=[s.choices valueForKey:@"text"];
+    CHECK([words containsObject:@"中国"] && ![s canPromoteCandidateAtIndex:[words indexOfObject:@"中国"]]);
+    NSArray *pairs=@[@[@"anquan",@"安全",@"shijian",@"事件"],
+                     @[@"shuxue",@"数学",@"gongshi",@"公式"],
+                     @[@"yantu",@"岩土",@"dizhi",@"地质"]];
+    for (NSArray *pair in pairs) {
+        for (NSUInteger trial=0;trial<3;trial++) {
+            [s leave]; type(s,h,pair[0]); CHECK(choose(s,h,pair[1])); type(s,h,pair[2]);
+            if (trial<2) {
+                CHECK(![s.choices.firstObject.text isEqual:pair[3]]);
+                CHECK(choose(s,h,pair[3]));
+            } else {
+                CHECK(s.choices.firstObject.habitual && [s.choices.firstObject.text isEqual:pair[3]]);
+                CHECK(press(s,h,@" ",49,0) && [h.document hasSuffix:pair[3]]);
+            }
+        }
+        [s leave]; type(s,h,pair[2]); CHECK(![s.choices.firstObject.text isEqual:pair[3]]);
+    }
+    [s leave]; [d removePersistentDomainForName:suite];
+    puts("PASS: legacy weights, passive Space and host commits, contextual picks after reopening, caret edits, private mode, full vs partial and fuzzy candidate promotion.");
+    return 0;
+}
+static int deletionTests(NSString *dir) {
+    NSString *db=[dir stringByAppendingPathComponent:@"deletions.sqlite3"];
+    NSString *suite=[@"test.rimewhale.delete." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [d setBool:NO forKey:RWJevEnabled];
+    RWLearning *learning=[[RWLearning alloc] initWithPath:db];
+    RWTestHost *h=[RWTestHost new];
+    RWSession *s=[[RWSession alloc] initWithClient:(id)h learning:learning panel:nil defaults:d];
+    [s setMode:RWChinese]; [s setTraditional:NO];
+    sqlite3 *reader=NULL; CHECK(sqlite3_open_v2(db.fileSystemRepresentation,&reader,SQLITE_OPEN_READONLY,NULL)==SQLITE_OK);
+    double (^score)(NSString *,NSString *,BOOL)=^double(NSString *code,NSString *word,BOOL contextual){
+        sqlite3_stmt *q=NULL; double value=0;
+        sqlite3_prepare_v2(reader,"SELECT score FROM choice_evidence WHERE script=0 AND code=? AND word=? AND (cue!='')=?",-1,&q,NULL);
+        sqlite3_bind_text(q,1,code.UTF8String,-1,SQLITE_TRANSIENT); sqlite3_bind_text(q,2,word.UTF8String,-1,SQLITE_TRANSIENT);
+        sqlite3_bind_int(q,3,contextual);
+        if (sqlite3_step(q)==SQLITE_ROW) value=sqlite3_column_double(q,0);
+        sqlite3_finalize(q); return value;
+    };
+    void (^settle)(void)=^{ [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.04]]; };
+    type(s,h,@"zidong"); CHECK(press(s,h,@" ",49,0));
+    press(s,h,@"",51,0); settle(); CHECK(score(@"zidong",@"自动",NO)==0);
+    press(s,h,@"",51,0); settle(); CHECK(fabs(score(@"zidong",@"自动",NO)+1.25)<0.001);
+    type(s,h,@"zidong"); CHECK(![s.choices.firstObject.text isEqual:@"自动"]);
+    CHECK([[s.choices valueForKey:@"text"] indexOfObject:@"自动"]<5);
+    CHECK(choose(s,h,@"自动")); CHECK(fabs(score(@"zidong",@"自动",NO)-0.8)<0.001);
+    // A passed-through key which the host ignores is not a deletion.
+    h.selectedRange=NSMakeRange(0,2);
+    NSEvent *back=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:51];
+    CHECK(![s handle:back]); settle(); CHECK(fabs(score(@"zidong",@"自动",NO)-0.8)<0.001);
+    [s leave]; [h.document setString:@""]; h.selectedRange=NSMakeRange(0,0);
+    type(s,h,@"qiche"); CHECK(press(s,h,@" ",49,0)); type(s,h,@"youxiang"); CHECK(choose(s,h,@"油箱"));
+    CHECK([h.document isEqual:@"汽车油箱"]); h.selectedRange=NSMakeRange(2,2); press(s,h,@"",51,0); settle();
+    CHECK(fabs(score(@"youxiang",@"油箱",YES)+0.45)<0.001 && score(@"youxiang",@"油箱",NO)==0);
+    type(s,h,@"youxiang"); CHECK(choose(s,h,@"邮箱"));
+    CHECK(fabs(score(@"youxiang",@"油箱",YES)+3.2)<0.001 && fabs(score(@"youxiang",@"邮箱",YES)-4)<0.001);
+    h.selectedRange=NSMakeRange(0,h.document.length); press(s,h,@"",117,0); settle();
+    CHECK(!h.document.length && fabs(score(@"qiche",@"汽车",NO)+1.25)<0.001 && fabs(score(@"youxiang",@"邮箱",YES)-2.75)<0.001);
+    [s leave]; type(s,h,@"nihao"); CHECK(press(s,h,@" ",49,0));
+    h.selectedRange=NSMakeRange(0,0); press(s,h,@"",117,0); press(s,h,@"",117,0); settle();
+    CHECK(fabs(score(@"nihao",@"你好",NO)+1.25)<0.001);
+    [s setPrivate:YES]; type(s,h,@"pingguo"); press(s,h,@" ",49,0); h.selectedRange=NSMakeRange(0,h.document.length); press(s,h,@"",51,0); settle();
+    CHECK(score(@"pingguo",@"苹果",NO)==0);
+    [s setPrivate:NO]; [s leave]; sqlite3_close(reader); [d removePersistentDomainForName:suite];
+    puts("PASS: standalone persisted deletion, selected range, forward/backward delete, multiple committed words, contextual debit, retype refund, single correction debit, ignored host edits and privacy.");
+    return 0;
+}
+@interface RWStubGenerator : RWReranker
+@property(copy) void (^answer)(NSString *,NSString *);
+@property(copy) NSString *input;
+@end
+@implementation RWStubGenerator
+- (void)generate:(RWGenerationKind)kind source:(NSString *)source reading:(NSString *)reading draft:(NSString *)draft context:(NSString *)context traditional:(BOOL)traditional model:(NSString *)model completion:(void (^)(NSString *,NSString *))completion {
+    self.input=source; self.answer=completion;
+}
+@end
+
+// Force a dictionary prefix while keeping the normal Rime key and marked-text paths.
+@interface RWPrefixTestEngine : RWEngine
+@end
+@implementation RWPrefixTestEngine
+- (NSArray<RWCandidate *> *)choices { return @[[RWCandidate word:@"鲸" index:-2]]; }
+- (NSString *)preedit { return @"jing chi wei guang"; }
+@end
+
+static int generationTests(NSString *dir) {
+    CHECK([RWValidatedGeneration(@"西安",RWSentence,@"xi'an",NO) isEqual:@"西安"]);
+    CHECK(!RWValidatedGeneration(@"先",RWSentence,@"xi'an",NO));
+    CHECK(!RWValidatedGeneration(@"我明天去上海",RWSentence,@"womingtianqubeijing",NO));
+    CHECK([RWValidatedGeneration(@"绿色。",RWSentence,@"lvse",YES) isEqual:@"綠色"]);
+    CHECK(!RWValidatedGeneration(@"你好\n解释",RWTranslation,@"hello",NO));
+    CHECK(!RWValidatedGeneration(@"Hello world",RWTranslation,@"hello",NO));
+    CHECK([RWValidatedGeneration(@"谢谢",RWTranslation,@"thanks",YES) isEqual:@"謝謝"]);
+    NSString *suite=[@"test.rimewhale.generation." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [d setBool:NO forKey:RWJevEnabled]; [d setBool:NO forKey:@"privateMode"];
+    RWTestHost *h=[RWTestHost new]; NSString *db=[dir stringByAppendingPathComponent:@"generation.sqlite3"];
+    RWLearning *learning=[[RWLearning alloc] initWithPath:db];
+    RWSession *s=[[RWSession alloc] initWithClient:(id)h learning:learning panel:nil defaults:d];
+    RWStubGenerator *stub=[RWStubGenerator new]; [s setValue:stub forKey:@"model"];
+    NSUInteger mods=NSEventModifierFlagControl|NSEventModifierFlagOption;
+    [s setTraditional:NO]; [s setMode:RWChinese]; type(s,h,@"nihao");
+    NSString *base=s.choices.firstObject.text;
+    CHECK(press(s,h,@"t",17,mods) && [stub.input isEqual:base]);
+    stub.answer(@"Hello",@"mock");
+    CHECK([s.choices[1].text isEqual:@"Hello"] && [s.choices.firstObject.text isEqual:base]);
+    CHECK(press(s,h,@" ",49,0) && [h.document isEqual:base]);
+    type(s,h,@"nihao"); CHECK(press(s,h,@"t",17,mods)); stub.answer(@"Hello",@"mock");
+    CHECK(press(s,h,@"\t",48,0) && [h.document hasSuffix:@"Hello"]);
+    type(s,h,@"nihao"); CHECK(press(s,h,@"t",17,mods));
+    void (^old)(NSString *,NSString *)=stub.answer;
+    type(s,h,@"m"); old(@"Too late",@"mock"); CHECK(![[s.choices valueForKey:@"text"] containsObject:@"Too late"]);
+    [s cancel]; type(s,h,@"nihao"); CHECK(press(s,h,@"t",17,mods));
+    old=stub.answer; h.selectedRange=NSMakeRange(0,0); old(@"Wrong cursor",@"mock");
+    CHECK(![[s.choices valueForKey:@"text"] containsObject:@"Wrong cursor"]);
+    [s cancel]; [s setPrivate:YES]; type(s,h,@"nihao"); stub.answer=nil;
+    CHECK(!press(s,h,@"t",17,mods) && !stub.answer);
+    [s setPrivate:NO]; [s leave];
+    // A verified phrase outside the original candidates can return under its own
+    // pinyin after one retained commitment. An immediate deletion cancels retention.
+    NSString *word=@"鲸池微光", *code=@"jingchiweiguang";
+    CHECK(RWValidatedGeneration(word,RWSentence,code,NO));
+    NSString *discarded=@"晶池微光";
+    type(s,h,code); CHECK(press(s,h,@"g",5,mods)); stub.answer(discarded,@"mock"); CHECK(press(s,h,@"2",19,0));
+    for (NSUInteger n=0;n<discarded.length;n++) press(s,h,@"",51,0);
+    [s leave]; type(s,h,code);
+    CHECK(![[s.choices valueForKey:@"text"] containsObject:discarded]); [s cancel];
+    {
+        [s leave]; type(s,h,code); CHECK(![[s.choices valueForKey:@"text"] containsObject:word]);
+        CHECK(press(s,h,@"g",5,mods)); stub.answer(word,@"mock"); CHECK(press(s,h,@"2",19,0));
+    }
+    [s leave]; type(s,h,code); CHECK([[s.choices valueForKey:@"text"] containsObject:word]);
+    [s cancel]; [s setValue:[RWPrefixTestEngine new] forKey:@"engine"];
+    [d setObject:@"test-local" forKey:@"ollamaModel"];
+    [d setBool:NO forKey:@"fuzzyPinyin"];
+    // A fresh spelling avoids the learned complete phrase above.
+    for (NSNumber *enabled in @[@YES,@NO]) {
+        [d setBool:enabled.boolValue forKey:@"autoSentence"];
+        stub.input=nil; type(s,h,@"jinchiweiguang");
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
+        CHECK(enabled.boolValue ? [stub.input isEqual:@"jinchiweiguang"] : stub.input==nil);
+        [s cancel];
+    }
+    [s cancel]; [s leave]; [d removePersistentDomainForName:suite];
+    puts("PASS: generated sentence reading and script, marked range, stable Space, Tab translation, stale result cancellation, privacy and learned phrases.");
+    return 0;
+}
+
+int RWGenerationBenchmark(NSString *data,NSString *model) {
+    NSString *dir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    CHECK([RWEngine startWithData:data user:dir]);
+    NSString *suite=[@"test.rimewhale.generation.live." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [d setBool:NO forKey:RWJevEnabled]; [d setBool:NO forKey:@"privateMode"];
+    [d setBool:[model isEqual:RWAppleModelID] forKey:@"appleModelEnabled"];
+    [d setObject:[model isEqual:RWAppleModelID] ? @"" : model forKey:@"ollamaModel"];
+    NSArray *examples=@[
+        @[@"sentence",@"womingtianqubeijing",@"我明天去北京"],@[@"sentence",@"qingbangwokaiyixiamen",@"请帮我开一下门"],
+        @[@"sentence",@"xiawusandiankaihui",@"下午三点开会"],@[@"sentence",@"qingbawenjianfageiwo",@"请把文件发给我"],
+        @[@"sentence",@"jintiantianqizhenhao",@"今天天气真好"],@[@"sentence",@"woxianghedianreshui",@"我想喝点热水"],
+        @[@"sentence",@"qingqingkongliulanqihuancun",@"请清空浏览器缓存"],@[@"sentence",@"qingjianchaxianchengshifouanquan",@"请检查线程是否安全"],
+        @[@"sentence",@"zheduandaimaxuyaochonggou",@"这段代码需要重构"],@[@"sentence",@"shujukulianjiechaoshi",@"数据库连接超时"],
+        @[@"sentence",@"qingbadaimatuidaocangku",@"请把代码推到仓库"],@[@"sentence",@"qingbayuangaofadaoyouxiang",@"请把原稿发到邮箱"],
+        @[@"translation",@"nihao",@"你好"],@[@"translation",@"xiexie",@"谢谢"],@[@"translation",@"tushuguan",@"图书馆"],
+        @[@"translation",@"hello",@"hello"],@[@"translation",@"database",@"database"],@[@"translation",@"software",@"software"]];
+    RWTestHost *h=[RWTestHost new];
+    RWSession *s=[[RWSession alloc] initWithClient:(id)h learning:nil panel:nil defaults:d];
+    for (NSArray *ex in examples) {
+        [s leave]; [h.document setString:@""]; h.selectedRange=NSMakeRange(0,0);
+        BOOL sentence=[ex[0] isEqual:@"sentence"];
+        [s setTraditional:NO]; [s setMode:RWAuto]; type(s,h,ex[1]);
+        NSString *first=s.choices.firstObject.text;
+        if (!sentence) {
+            NSUInteger n=[[s.choices valueForKey:@"text"] indexOfObject:ex[2]];
+            CHECK(n!=NSNotFound);
+            for (NSUInteger i=0;i<n;i++) press(s,h,@"",125,0);
+        }
+        double start=NSProcessInfo.processInfo.systemUptime;
+        CHECK(press(s,h,sentence ? @"g" : @"t",sentence ? 5 : 17,NSEventModifierFlagControl|NSEventModifierFlagOption));
+        while ([s.generationStatus hasPrefix:@"正在"] && NSProcessInfo.processInfo.systemUptime-start<24)
+            [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:.015]];
+        NSString *answer=[s.generationStatus containsString:@"与首选相同"] ? first :
+            [s.generationStatus containsString:@" · "] ? s.suggestedWord : nil;
+        CHECK([s.choices.firstObject.text isEqual:first]);
+        NSDictionary *out=@{@"task":ex[0],@"pinyin":ex[1],@"reference":ex[2],@"first":first,@"result":answer ?: NSNull.null,
+            @"status":s.generationStatus ?: @"",@"model":model,@"ms":@(1000*(NSProcessInfo.processInfo.systemUptime-start))};
+        NSData *json=[NSJSONSerialization dataWithJSONObject:out options:0 error:nil];
+        fwrite(json.bytes,1,json.length,stdout); putchar('\n'); fflush(stdout);
+        if (answer) { CHECK(press(s,h,@"\t",48,0) && [h.document isEqual:answer]); }
+    }
+    [s cancel]; [d removePersistentDomainForName:suite]; [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
+    return 0;
+}
+
+static int englishLearningTests(NSString *dir) {
+    NSString *db=[dir stringByAppendingPathComponent:@"english-repairs.sqlite3"];
+    NSString *suite=[@"test.rimewhale.english.edits." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [d setInteger:5 forKey:@"languageShortcutV2"]; [d setInteger:5 forKey:@"candidatesPerPage"];
+    [d setBool:NO forKey:@"privateMode"]; [d setObject:@{} forKey:@"englishExpansions"];
+    RWLearning *learning=[[RWLearning alloc] initWithPath:db];
+    RWTestHost *h=[RWTestHost new];
+    RWSession *s=[[RWSession alloc] initWithClient:(id)h learning:learning panel:nil defaults:d];
+    [s setMode:RWChinese]; [s setMode:RWEnglishDirect];
+    flags(s,60,NSEventModifierFlagShift); flags(s,60,0); CHECK(s.mode==RWEnglish);
+    flags(s,56,NSEventModifierFlagShift); flags(s,56,0); CHECK(s.mode==RWChinese);
+    flags(s,56,NSEventModifierFlagShift); flags(s,56,0);
+    for (NSArray *pair in @[@[@"integ",@"integration"],@[@"sched",@"scheduler"],@[@"progr",@"programming"]]) {
+        type(s,h,pair[0]); NSString *wrong=s.choices.firstObject.text;
+        CHECK(![wrong isEqual:pair[1]]);
+        CHECK(choose(s,h,wrong)); // The mistaken selection is positive evidence until corrected.
+        h.selectedRange=NSMakeRange(h.document.length-wrong.length,wrong.length);
+        CHECK(!press(s,h,@"",51,0));
+        type(s,h,pair[1]); CHECK(choose(s,h,pair[1])); // Re-enter with the full spelling.
+        type(s,h,pair[0]); CHECK([s.choices.firstObject.text isEqual:pair[1]]);
+        NSUInteger index=[[s.choices valueForKey:@"text"] indexOfObject:wrong];
+        CHECK(index!=NSNotFound && index>0 && s.choices[index].disfavored); [s cancel];
+    }
+    // The long word exceeds the Chinese learning limit. Keep its history across a real separator.
+    for (NSUInteger i=0;i<3;i++) { type(s,h,@"confiden"); CHECK(choose(s,h,@"confidentiality")); }
+    type(s,h,@"Confiden"); CHECK([s.choices.firstObject.text isEqual:@"Confidentiality"]);
+    CHECK(press(s,h,@" ",49,0)); CHECK(!press(s,h,@" ",49,0)); press(s,h,@"",51,0);
+    for (NSUInteger i=0;i<15;i++) press(s,h,@"",51,0);
+    type(s,h,@"confiden"); CHECK(choose(s,h,@"confidence"));
+    type(s,h,@"confiden"); CHECK([s.choices.firstObject.text isEqual:@"confidence"]); [s cancel];
+    [s setPrivate:YES]; type(s,h,@"integ"); CHECK(![s.choices.firstObject.text isEqual:@"integration"]);
+    for (NSUInteger i=0;i<4;i++) { CHECK(choose(s,h,@"integrity")); type(s,h,@"integ"); }
+    [s cancel]; [s setPrivate:NO];
+    RWLearning *opened=[[RWLearning alloc] initWithPath:db];
+    RWSession *next=[[RWSession alloc] initWithClient:(id)h learning:opened panel:nil defaults:d];
+    type(next,h,@"integ"); CHECK([next.choices.firstObject.text isEqual:@"integration"]);
+    [next cancel]; [d removePersistentDomainForName:suite];
+    puts("PASS: Shift from direct enters smart English, three verified delete/retype demotions, separator and long-word edits, case, private mode and reopened database.");
+    return 0;
+}
+
+static int preferencesTests(NSString *dir) {
+    NSString *suite=[@"test.rimewhale.shortcuts." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    CHECK(RWBindingMatches(RWBinding(d,NO),RWModifierTap,NSEventModifierFlagShift));
+    CHECK(RWBindingMatches(RWBinding(d,YES),47,NSEventModifierFlagControl|NSEventModifierFlagOption));
+    [d setInteger:1 forKey:@"languageShortcut"];
+    CHECK(RWBindingMatches(RWBinding(d,NO),49,NSEventModifierFlagControl|NSEventModifierFlagShift));
+    NSEventModifierFlags commandShift=NSEventModifierFlagCommand|NSEventModifierFlagShift;
+    NSEvent *record=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:commandShift
+        timestamp:0 windowNumber:0 context:nil characters:@"K" charactersIgnoringModifiers:@"K" isARepeat:NO keyCode:40];
+    NSDictionary *key=RWRecordedKey(record);
+    CHECK(RWBindingMatches(key,40,commandShift) && !RWBindingMatches(key,40,NSEventModifierFlagCommand));
+    [d setObject:key forKey:@"languageShortcutV2"];
+    [d setObject:@{@"key":@(RWModifierTap),@"flags":@(NSEventModifierFlagOption),@"name":@""} forKey:@"punctuationShortcut"];
+    RWTestHost *h=[RWTestHost new];
+    RWSession *s=[[RWSession alloc] initWithClient:(id)h learning:nil panel:nil defaults:d];
+    [s setMode:RWChinese];
+    CHECK([s handle:record] && s.mode==RWEnglish);
+    flags(s,56,NSEventModifierFlagShift); flags(s,56,0); CHECK(s.mode==RWEnglish);
+    flags(s,58,NSEventModifierFlagOption); flags(s,58,0); CHECK([d integerForKey:@"punctuationMode"]==1);
+    flags(s,58,NSEventModifierFlagOption); press(s,h,@"a",0,NSEventModifierFlagOption);
+    flags(s,58,0); CHECK([d integerForKey:@"punctuationMode"]==1);
+    [d setObject:@{@"key":@(RWModifierTap),@"flags":@(commandShift),@"name":@""} forKey:@"languageShortcutV2"];
+    flags(s,55,NSEventModifierFlagCommand); flags(s,56,commandShift);
+    flags(s,56,NSEventModifierFlagCommand); flags(s,55,0); CHECK(s.mode==RWChinese);
+    [s leave]; [d removePersistentDomainForName:suite];
+
+    NSURL *folder=[NSURL fileURLWithPath:dir isDirectory:YES];
+    for (NSString *name in @[@"RimeWhale-0.9.9-arm64.dmg",@"RimeWhale-0.10.0-arm64.dmg",
+                             @"RimeWhale-1.0.0-x86_64.dmg",@"RimeWhale-9.0.0-arm64.dmg.part"]) {
+        CHECK([@"fixture" writeToURL:[folder URLByAppendingPathComponent:name] atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+    }
+    NSString *version=nil;
+    CHECK([RWUpdates latestInDirectory:folder version:&version error:nil]);
+#if defined(__arm64__)
+    CHECK([version isEqual:@"0.10.0"]);
+#else
+    CHECK([version isEqual:@"1.0.0"]);
+#endif
+    NSData *(^manifest)(NSString *,NSString *)=^NSData *(NSString *v,NSString *url){
+        return [NSJSONSerialization dataWithJSONObject:@{@"version":v,@"url":url} options:0 error:nil];
+    };
+    CHECK([RWUpdates parseManifest:manifest(@"1.2.0",@"https://example.com/download") version:&version] && [version isEqual:@"1.2.0"]);
+    CHECK(![RWUpdates parseManifest:manifest(@"1.2.0",@"file:///tmp/test") version:NULL]);
+    CHECK(![RWUpdates parseManifest:manifest(@"bad",@"https://example.com") version:NULL]);
+    puts("PASS: legacy shortcuts, custom chord, modifier taps, local release selection and HTTPS manifest validation.");
+    return 0;
+}
+
+int RWTests(NSString *dataDir) {
+    NSString *dir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    CHECK([RWEngine startWithData:dataDir user:dir]);
+    int result=preferencesTests(dir);
+    if (!result) result=glossTests();
+    if (!result) result=sessionTests(dir);
+    if (!result) result=adaptiveTests(dir);
+    if (!result) result=deletionTests(dir);
+    if (!result) result=englishLearningTests(dir);
+    if (!result) result=generationTests(dir);
+    if (!result) puts("PASS: real librime, simplified/traditional, candidate selection, mixed input, app modes, privacy, verified deletion, correction aliases and SQLite persistence.");
+    [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
+    return result;
+}
+int RWEnglishBenchmark(NSString *dataDir) {
+    NSString *dir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    CHECK([RWEngine startWithData:dataDir user:dir]);
+    NSString *db=[dir stringByAppendingPathComponent:@"practice.sqlite3"];
+    NSString *suite=[@"test.rimewhale.english." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [d setBool:NO forKey:@"privateMode"]; [d setInteger:5 forKey:@"candidatesPerPage"];
+    [d setObject:@{} forKey:@"englishExpansions"]; [d setInteger:5 forKey:@"languageShortcutV2"];
+    NSArray *groups=@[
+        @[@"repeat-prefix",@"appl application",@"progr programming",@"develop developer",@"integ integration",
+          @"deploy deployment",@"envir environment",@"sched scheduler",@"trans translation",@"meeti meeting",
+          @"imple implement",@"inter interface",@"collab collaboration",@"repor reporting",@"analy analysis",
+          @"auto automation",@"manag manager"],
+        @[@"repeat-typo",@"conectivity connectivity",@"recieve receive",@"definately definitely",@"acommodate accommodate",
+          @"teh the",@"seperate separate",@"enviroment environment",@"langauge language",@"algoritm algorithm",
+          @"adress address",@"tommorow tomorrow",@"calender calendar",@"aosome awesome",@"kerrage courage",
+          @"occured occurred",@"succesful successful"],
+        @[@"unseen-prefix",@"appli application",@"integra integration",@"schedu scheduler",@"interf interface",
+          @"rep reporting",@"automat automation",@"market market",@"manage manage",@"softw software",@"diction dictionary"],
+        @[@"unseen-typo",@"connectivty connectivity",@"receve receive",@"enviornment environment",@"ausome awesome",
+          @"cerrage courage",@"aplicaton application",@"beleive believe",@"libary library",@"documant document",@"responce response"],
+        // Same keystrokes with a different intended word: measure the cost of a personal default.
+        @[@"alternate",@"integ integrated",@"sched schedule",@"inter international",@"manag management",
+          @"deploy deploy",@"progr progress",@"auto auto",@"analy analyst"]];
+    for (NSString *phase in @[@"dictionary",@"empty",@"learned"]) {
+        RWTestHost *h=[RWTestHost new];
+        RWLearning *learning=[phase isEqual:@"dictionary"] ? nil : [[RWLearning alloc] initWithPath:db];
+        CHECK(learning || [phase isEqual:@"dictionary"]);
+        RWSession *s=[[RWSession alloc] initWithClient:(id)h learning:learning panel:nil defaults:d];
+        [s setMode:RWChinese]; flags(s,56,NSEventModifierFlagShift); flags(s,56,0); CHECK(s.mode==RWEnglish);
+        // Warm both the prefix and phonetic paths before measuring interactive steady state.
+        type(s,h,@"kerrage"); [s cancel];
+        for (NSArray *group in groups) {
+            for (NSString *pair in [group subarrayWithRange:NSMakeRange(1,group.count-1)]) @autoreleasepool {
+                NSArray *parts=[pair componentsSeparatedByString:@" "];
+                NSString *token=parts[0], *target=parts[1], *first=nil;
+                NSMutableArray *times=[NSMutableArray array];
+                for (NSUInteger run=0;run<5;run++) {
+                    for (NSUInteger i=0;i<token.length;i++) {
+                        NSString *key=[token substringWithRange:NSMakeRange(i,1)];
+                        double begin=NSProcessInfo.processInfo.systemUptime;
+                        press(s,h,key,0,0);
+                        [times addObject:@((NSProcessInfo.processInfo.systemUptime-begin)*1000)];
+                    }
+                    first=s.choices.firstObject.text; CHECK(first);
+                    [s cancel];
+                }
+                NSDictionary *out=@{@"phase":phase,@"group":group[0],@"input":token,@"target":target,@"first":first,@"ms":times};
+                NSData *line=[NSJSONSerialization dataWithJSONObject:out options:0 error:nil];
+                fwrite(line.bytes,1,line.length,stdout); putchar('\n');
+            }
+        }
+        if ([phase isEqual:@"empty"]) {
+            for (NSArray *group in [groups subarrayWithRange:NSMakeRange(0,2)]) {
+                for (NSString *pair in [group subarrayWithRange:NSMakeRange(1,group.count-1)]) {
+                    NSArray *parts=[pair componentsSeparatedByString:@" "];
+                    for (NSUInteger i=0;i<3;i++) {
+                        type(s,h,parts[0]);
+                        if (!choose(s,h,parts[1])) { [s cancel]; break; }
+                        CHECK([h.document hasSuffix:parts[1]]); [s leave];
+                    }
+                }
+            }
+        }
+        [s leave];
+    }
+    [d removePersistentDomainForName:suite]; [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
+    return 0;
+}
+
+int RWTypingTest(NSString *dataDir) {
+    NSString *dir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    CHECK([RWEngine startWithData:dataDir user:dir]);
+    NSString *suite=[@"test.rimewhale.typing." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *defaults=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [defaults setBool:NO forKey:RWJevEnabled];
+    RWLearning *learning=[[RWLearning alloc] initWithPath:[dir stringByAppendingPathComponent:@"typing.sqlite3"]];
+    NSArray *cases=@[
+        @[@"简体",@"nihao",@"你好"],@[@"简体",@"xiexie",@"谢谢"],@[@"简体",@"mingtian",@"明天"],
+        @[@"简体",@"beijing",@"北京"],@[@"简体",@"gongzuo",@"工作"],@[@"简体",@"shujuku",@"数据库"],
+        @[@"简体",@"tushuguan",@"图书馆"],@[@"简体",@"xiangjiao",@"香蕉"],@[@"简体",@"ziji",@"自己"],
+        @[@"整句",@"jintiantianqihenhao",@"今天天气很好"],@[@"整句",@"womenmingtianjian",@"我们明天见"],
+        @[@"整句",@"wozaijiashangban",@"我在家上班"],@[@"整句",@"qingdengyixia",@"请等一下"],
+        @[@"整句",@"woxiangheyibeikafei",@"我想喝一杯咖啡"],
+        @[@"繁体",@"ruanjian",@"軟件"],@[@"繁体",@"diannao",@"電腦"],@[@"繁体",@"tushuguan",@"圖書館"],
+        @[@"繁体",@"xuexi",@"學習"],@[@"繁体",@"kaiguan",@"開關"],@[@"繁体",@"shujuku",@"數據庫"],
+        @[@"英文",@"hello",@"hello"],@[@"英文",@"world",@"world"],@[@"英文",@"GitHub",@"GitHub"],
+        @[@"英文",@"SaaS",@"SaaS"],@[@"英文",@"SwiftUI",@"SwiftUI"],
+        @[@"混输",@"woyongAPI",@"我用API"],@[@"混输",@"dakaiGitHub",@"打开GitHub"],
+        @[@"混输",@"cunchuJSON",@"存储JSON"],@[@"英文直通",@"user@example.com",@"user@example.com"]];
+    NSUInteger correct=0;
+    for (NSArray *row in cases) {
+        RWTestHost *h=[RWTestHost new];
+        RWSession *s=[[RWSession alloc] initWithClient:(id)h learning:learning panel:nil defaults:defaults];
+        BOOL direct=[row[0] isEqual:@"英文直通"];
+        [s setMode:direct ? RWEnglishDirect : RWAuto]; [s setTraditional:[row[0] isEqual:@"繁体"]];
+        type(s,h,row[1]); if (!direct) press(s,h,@" ",49,0);
+        BOOL hit=[h.document isEqual:row[2]]; correct+=hit;
+        printf("%s\t%s\t%s\t%s\t%s\n",[row[0] UTF8String],[row[1] UTF8String],[row[2] UTF8String],h.document.UTF8String,hit?"ok":"miss");
+        [s leave];
+    }
+    [defaults removePersistentDomainForName:suite];
+    [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
+    fprintf(stderr,"Typing exact match: %lu/%lu\n",(unsigned long)correct,(unsigned long)cases.count);
+    return correct==cases.count ? 0 : 1;
+}
+int RWModelTest(NSString *model) {
+    RWReranker *ranker=[RWReranker new];
+    NSArray *choices=@[@"赶紧",@"干净",@"感觉"];
+    NSArray *samples=@[@[@"请问你现在有什么",@"感觉"],@[@"地上还有灰，请把地板擦",@"干净"],@[@"火车马上就要开了，我们得",@"赶紧"]];
+    BOOL passed=YES;
+    for (NSArray *sample in samples) {
+        __block NSInteger index=-1;
+        double start=NSProcessInfo.processInfo.systemUptime;
+        [ranker request:choices code:@"ganj" context:sample[0] model:model completion:^(NSInteger n){ index=n; }];
+        NSDate *end=[NSDate dateWithTimeIntervalSinceNow:7];
+        while (index<0 && end.timeIntervalSinceNow>0) [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
+        NSString *word=index<0 ? @"(timeout)" : index==NSNotFound ? @"(abstain)" : choices[index];
+        printf("%s → %s (%.0f ms)\n",[sample[0] UTF8String],word.UTF8String,1000*(NSProcessInfo.processInfo.systemUptime-start));
+        passed &= [word isEqual:sample[1]];
+    }
+    [ranker close];
+    return passed ? 0 : 1;
+}
+
+int RWModelSessionTest(NSString *dataDir,NSString *model) {
+    NSString *dir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    CHECK([RWEngine startWithData:dataDir user:dir]);
+    NSString *suite=[@"test.rimewhale.hint." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *defaults=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [defaults setBool:NO forKey:RWJevEnabled];
+    [defaults setObject:model forKey:@"ollamaModel"];
+    RWTestHost *host=[RWTestHost new];
+    RWLearning *learning=[[RWLearning alloc] initWithPath:[dir stringByAppendingPathComponent:@"hint.sqlite3"]];
+    RWSession *s=[[RWSession alloc] initWithClient:(id)host learning:learning panel:nil defaults:defaults];
+    type(s,host,@"qiche"); CHECK(choose(s,host,@"汽车"));
+    type(s,host,@"youxiang"); NSArray *before=[s.choices valueForKey:@"text"];
+    NSDate *end=[NSDate dateWithTimeIntervalSinceNow:5.5];
+    while (!s.suggestedWord && end.timeIntervalSinceNow>0)
+        [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
+    CHECK([before[0] isEqual:@"邮箱"] && [s.suggestedWord isEqual:@"油箱"]);
+    CHECK([s.choices[1].text isEqual:@"油箱"]);
+    CHECK(press(s,host,@"\t",48,0) && [host.document isEqual:@"汽车油箱"]);
+    [s leave]; [defaults removePersistentDomainForName:suite];
+    [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
+    puts("PASS: two live compositions, verified context, stable first candidate and Tab → 汽车油箱.");
+    return 0;
+}
+
+int RWEvaluate(NSString *dataDir,NSString *file,NSString *model,BOOL offline,BOOL native) {
+    NSString *dir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    CHECK([RWEngine startWithData:dataDir user:dir]);
+    RWLearning *learning=[[RWLearning alloc] initWithPath:[dir stringByAppendingPathComponent:@"eval.sqlite3"]];
+    NSString *suite=[@"test.rimewhale.eval." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *defaults=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [defaults setBool:NO forKey:RWJevEnabled];
+    BOOL solo=native && [model isEqual:@"@nova-only"];
+    BOOL nova=solo || (native && [model isEqual:@"@nova"]);
+    [defaults setBool:solo forKey:@"novaOnly"];
+    [defaults setBool:nova forKey:@"novaEnabled"];
+    BOOL apple=native && [model isEqual:RWAppleModelID];
+    [defaults setBool:apple forKey:@"appleModelEnabled"];
+    [defaults setBool:native && !apple && !nova forKey:@"pg200Enabled"];
+    [defaults setBool:YES forKey:@"pg200AutoFirst"];
+    RWTestHost *host=[RWTestHost new];
+    RWSession *s=[[RWSession alloc] initWithClient:(id)host learning:learning panel:nil defaults:defaults];
+    RWReranker *ranker=[RWReranker new];
+    NSString *input=[NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil];
+    CHECK(input.length);
+    for (NSString *line in [input componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]) {
+        if (!line.length) continue;
+        @autoreleasepool {
+            NSDictionary *row=[NSJSONSerialization JSONObjectWithData:[line dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+            CHECK([row[@"pinyin"] isKindOfClass:NSString.class] && [row[@"context"] isKindOfClass:NSString.class]);
+            [s setTraditional:[row[@"traditional"] boolValue]];
+            double start=NSProcessInfo.processInfo.systemUptime;
+            if (native) {
+                [host.document setString:row[@"context"]];
+                host.selectedRange=NSMakeRange(host.document.length,0);
+            }
+            NSMutableArray *keyMs=[NSMutableArray array];
+            NSString *code=row[@"pinyin"];
+            for (NSUInteger i=0;i<code.length;i++) {
+                double keyStart=NSProcessInfo.processInfo.systemUptime;
+                press(s,host,[code substringWithRange:NSMakeRange(i,1)],0,0);
+                [keyMs addObject:@(1000*(NSProcessInfo.processInfo.systemUptime-keyStart))];
+            }
+            double lastKey=NSProcessInfo.processInfo.systemUptime;
+            NSArray *baseline=s.choices;
+            NSArray *all=[baseline valueForKey:@"text"] ?: @[];
+            CHECK(all.count);
+            NSArray *choices=[all subarrayWithRange:NSMakeRange(0,MIN(s.modelCandidateLimit,all.count))];
+            NSMutableDictionary *out=[row mutableCopy];
+            out[@"candidates"]=choices; out[@"base"]=choices[0]; out[@"all"]=all;
+            out[@"base_ms"]=@(1000*(lastKey-start)); out[@"key_ms"]=keyMs;
+            if (native && [row[@"context"] length] && choices.count>1) {
+                while (((!s.pg200Finished && ((!apple && !nova) || (!solo && [RWPG200 installed]))) || (apple && !s.appleFinished) || (nova && !s.novaFinished)) && NSProcessInfo.processInfo.systemUptime-lastKey<(apple ? 12 : 3))
+                    [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.001]];
+                out[@"model_ms"]=@(1000*(NSProcessInfo.processInfo.systemUptime-lastKey));
+                CHECK(nova ? (s.novaFinished && !s.novaUnavailable) : apple ? s.appleFinished : s.pg200Result!=nil);
+                if (s.suggestedWord) out[@"suggestion"]=s.suggestedWord;
+                else out[@"abstained"]=@YES;
+                if (![choices[0] isEqual:s.choices.firstObject.text]) out[@"promoted"]=s.choices.firstObject.text;
+                out[@"displayed_pair"]=[[s.choices subarrayWithRange:NSMakeRange(0,2)] valueForKey:@"text"];
+                out[@"displayed_top3"]=[[s.choices subarrayWithRange:NSMakeRange(0,MIN(3,s.choices.count))] valueForKey:@"text"];
+                out[@"margin"]=@(s.pg200Result.margin); out[@"lead"]=@(s.pg200Result.lead);
+            }
+            if (native && row[@"cloud_fixture"]) {
+                NSDictionary *cloud=row[@"cloud_fixture"];
+                NSArray *sent=[all subarrayWithRange:NSMakeRange(0,MIN(RWModelCandidateLimit,all.count))];
+                CHECK([sent isEqual:cloud[@"candidates"]] && [row[@"context"] isEqual:cloud[@"context"]]);
+                if (cloud[@"suggestion"]) {
+                    NSUInteger n=[sent indexOfObject:cloud[@"suggestion"]]; CHECK(n!=NSNotFound);
+                    BOOL lead=RWJevShouldPromote((NSInteger)n,[cloud[@"confidence"] doubleValue],[cloud[@"probability"] doubleValue]);
+                    [s applyIndex:(NSInteger)n baseline:baseline alternative:YES mayLead:lead];
+                }
+                out[@"replay_top3"]=[[s.choices subarrayWithRange:NSMakeRange(0,MIN(3,s.choices.count))] valueForKey:@"text"];
+            }
+            NSMutableArray *eligible=[NSMutableArray array];
+            for (NSUInteger i=1;!native && i<choices.count;i++) {
+                if ([s canPromoteCandidateAtIndex:i]) [eligible addObject:choices[i]];
+            }
+            if (!native) out[@"auto_first_eligible"]=eligible;
+            NSString *context=row[@"context"];
+            if (context.length>48) context=[context substringWithRange:[context rangeOfComposedCharacterSequencesForRange:NSMakeRange(context.length-48,48)]];
+            out[@"model_context"]=context;
+            if (offline && choices.count>1 && context.length) {
+                start=NSProcessInfo.processInfo.systemUptime;
+                RWOffline *grammar=[RWOffline bundledModel]; CHECK(grammar);
+                NSInteger n=[grammar suggestion:choices context:context traditional:s.traditional];
+                out[@"model_ms"]=@(1000*(NSProcessInfo.processInfo.systemUptime-start));
+                if (n==NSNotFound) out[@"abstained"]=@YES;
+                else out[@"suggestion"]=choices[n];
+            } else if (!native && model.length && choices.count>1 && context.length) {
+                __block NSInteger index=-1;
+                start=NSProcessInfo.processInfo.systemUptime;
+                [ranker request:choices code:row[@"pinyin"] context:context model:model completion:^(NSInteger n){ index=n; }];
+                NSDate *end=[NSDate dateWithTimeIntervalSinceNow:[model isEqual:RWAppleModelID] ? 12 : 6];
+                while (index<0 && end.timeIntervalSinceNow>0)
+                    [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.03]];
+                out[@"model_ms"]=@(1000*(NSProcessInfo.processInfo.systemUptime-start));
+                if (ranker.rankUnavailable) out[@"model_unavailable"]=@YES;
+                else if (index==NSNotFound) out[@"abstained"]=@YES;
+                else if (index>=0) out[@"suggestion"]=choices[index];
+                else out[@"model_unavailable"]=@YES;
+            }
+            if (nova && out[@"promoted"]) {
+                CHECK(press(s,host,@" ",49,0));
+                CHECK([host.document isEqual:[row[@"context"] stringByAppendingString:out[@"promoted"]]]);
+                out[@"space_verified"]=@YES;
+            }
+            NSData *encoded=[NSJSONSerialization dataWithJSONObject:out options:0 error:nil];
+            CHECK(encoded); fwrite(encoded.bytes,1,encoded.length,stdout); fputc('\n',stdout); fflush(stdout);
+            [s cancel];
+        }
+    }
+    [ranker close]; [defaults removePersistentDomainForName:suite];
+    [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
+    return 0;
+}
+
+// NSTextView supplies the marked text and caret behavior of a native Cocoa editor.
+@interface RWNativeEditor : NSTextView
+@property BOOL suppressCaret;
+@end
+@implementation RWNativeEditor
+- (NSInteger)length { return (NSInteger)self.string.length; }
+- (NSString *)bundleIdentifier { return @"test.rimewhale.nativeeditor"; }
+- (void)setMarkedText:(id)text selectionRange:(NSRange)selection replacementRange:(NSRange)replacement {
+    [self setMarkedText:text selectedRange:selection replacementRange:replacement];
+}
+- (NSDictionary *)attributesForCharacterIndex:(NSUInteger)index lineHeightRectangle:(NSRect *)rect {
+    if (rect) *rect=self.suppressCaret ? NSZeroRect : NSMakeRect(120,300,1,18);
+    return @{};
+}
+@end
+
+int RWNativeTest(RWLearning *learning) {
+    RWNativeEditor *editor=[[RWNativeEditor alloc] initWithFrame:NSMakeRect(0,0,480,200)];
+    NSString *suite=[@"test.rimewhale.native." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *defaults=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [defaults setBool:NO forKey:RWJevEnabled];
+    RWSession *session=[[RWSession alloc] initWithClient:(id)editor learning:learning panel:[RWPanel new] defaults:defaults];
+    BOOL (^sendKey)(NSString *,unsigned short)=^BOOL(NSString *c,unsigned short key){
+        NSEvent *event=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil characters:c charactersIgnoringModifiers:c isARepeat:NO keyCode:key];
+        return [session handle:event];
+    };
+    NSString *input=@"ganj";
+    for (NSUInteger i=0;i<input.length;i++) CHECK(sendKey([input substringWithRange:NSMakeRange(i,1)],0));
+    CHECK(editor.hasMarkedText && [editor.string isEqual:input]);
+    NSButton *pick=nil, *settings=nil;
+    NSPanel *panel=nil;
+    for (NSWindow *window in NSApp.windows) {
+        if (![window isKindOfClass:NSPanel.class] || !window.isVisible) continue;
+        panel=(NSPanel *)window;
+        for (NSView *v in window.contentView.subviews) {
+            if ([v isKindOfClass:NSButton.class] && [[(NSButton *)v accessibilityLabel] isEqual:@"鲸输入法设置"]) settings=(NSButton *)v;
+            if ([v isKindOfClass:NSButton.class] && [[(NSButton *)v title] hasSuffix:@"感觉"]) pick=(NSButton *)v;
+        }
+    }
+    CHECK(pick && pick.tag==0);
+    CHECK(settings.enabled && settings.action && [settings.target respondsToSelector:settings.action]);
+    [pick performClick:nil];
+    CHECK(!editor.hasMarkedText && [editor.string isEqual:@"感觉"]);
+    CHECK(panel); CGFloat anchor=NSMinX(panel.frame);
+    editor.suppressCaret=YES;
+    NSEvent *next=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
+                              windowNumber:0 context:nil characters:@"n" charactersIgnoringModifiers:@"n" isARepeat:NO keyCode:45];
+    CHECK([session handle:next] && panel.isVisible && NSMinX(panel.frame)==anchor);
+    [session cancel];
+    if ([RWPG200 installed]) {
+        [defaults setBool:YES forKey:@"pg200Enabled"]; [defaults setBool:YES forKey:@"pg200AutoFirst"];
+        NSString *prefix=@"课程同时涉及物理与化学";
+        [editor setString:prefix]; [editor setSelectedRange:NSMakeRange(prefix.length,0)];
+        input=@"lihua";
+        for (NSUInteger i=0;i<input.length;i++) CHECK(sendKey([input substringWithRange:NSMakeRange(i,1)],0));
+        NSDate *until=[NSDate dateWithTimeIntervalSinceNow:2];
+        while (!session.pg200Finished && until.timeIntervalSinceNow>0)
+            [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+        CHECK([session.choices.firstObject.text isEqual:@"理化"]);
+        CHECK(sendKey(@" ",49) && [editor.string isEqual:[prefix stringByAppendingString:@"理化"]]);
+        puts("PASS: native NSTextView host context, PG200 promotion, and Space commit.");
+    }
+    [session cancel]; [editor setString:@""]; [editor setSelectedRange:NSMakeRange(0,0)];
+    input=@"zidong";
+    for (NSUInteger i=0;i<input.length;i++) CHECK(sendKey([input substringWithRange:NSMakeRange(i,1)],0));
+    CHECK(sendKey(@" ",49) && [editor.string isEqual:@"自动"]);
+    [editor setSelectedRange:NSMakeRange(0,2)];
+    CHECK(!sendKey(@"",51)); [editor deleteBackward:nil];
+    [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    CHECK(!editor.string.length);
+    for (NSUInteger i=0;i<input.length;i++) CHECK(sendKey([input substringWithRange:NSMakeRange(i,1)],0));
+    CHECK(![session.choices.firstObject.text isEqual:@"自动"] && [[session.choices valueForKey:@"text"] indexOfObject:@"自动"]<5);
+    puts("PASS: native NSTextView selection deletion demotes the committed word.");
+    [session cancel]; [session leave];
+    [defaults removePersistentDomainForName:suite];
+    puts("PASS: IMKServer created, NSTextView marked text, visible candidate panel and click-to-commit.");
+    return 0;
+}
+
+// Intercept the production HTTPS request inside URLSession; no external traffic.
+@interface RWFixtureKeyStore : RWJevKeyStore
+@property(copy) NSString *fixtureKey;
+@end
+@implementation RWFixtureKeyStore
+- (NSString *)readKey:(OSStatus *)status { if (status) *status=errSecSuccess; return self.fixtureKey; }
+@end
+static NSURLRequest *fixtureRequest;
+static NSUInteger fixtureCount;
+static NSInteger fixtureStatus;
+static NSString *fixtureChoice;
+static NSNumber *fixtureConfidence;
+@interface RWFixtureProtocol : NSURLProtocol @end
+@implementation RWFixtureProtocol
++ (BOOL)canInitWithRequest:(NSURLRequest *)request { return YES; }
++ (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)request { return request; }
+- (void)startLoading {
+    @synchronized(RWFixtureProtocol.class) { fixtureCount++; fixtureRequest=self.request; }
+    NSMutableDictionary *word=[@{@"type":@"choice",@"choice":fixtureChoice} mutableCopy];
+    if (fixtureConfidence) {
+        word[@"confidence"]=fixtureConfidence; word[@"probabilities"]=@{fixtureChoice:fixtureConfidence};
+    }
+    NSDictionary *answer=@{@"answers":@{@"word":word}};
+    NSData *data=[NSJSONSerialization dataWithJSONObject:answer options:0 error:nil];
+    NSHTTPURLResponse *response=[[NSHTTPURLResponse alloc] initWithURL:self.request.URL statusCode:fixtureStatus HTTPVersion:@"HTTP/1.1" headerFields:nil];
+    [self.client URLProtocol:self didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+    [self.client URLProtocol:self didLoadData:data]; [self.client URLProtocolDidFinishLoading:self];
+}
+- (void)stopLoading {}
+@end
+static void spin(NSTimeInterval seconds) {
+    NSDate *end=[NSDate dateWithTimeIntervalSinceNow:seconds];
+    while (end.timeIntervalSinceNow>0)
+        [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.015]];
+}
+static NSDictionary *bodyOfRequest(NSURLRequest *req) {
+    NSData *data=req.HTTPBody;
+    if (!data && req.HTTPBodyStream) {
+        NSInputStream *stream=req.HTTPBodyStream; [stream open];
+        NSMutableData *bytes=[NSMutableData data]; uint8_t block[1024]; NSInteger n;
+        while ((n=[stream read:block maxLength:sizeof(block)])>0) [bytes appendBytes:block length:n];
+        [stream close]; data=bytes;
+    }
+    return data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+}
+int RWJevTests(NSString *dataDir) {
+    NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    config.protocolClasses=@[RWFixtureProtocol.class];
+    RWFixtureKeyStore *direct=[RWFixtureKeyStore new], *gateway=[RWFixtureKeyStore new];
+    direct.fixtureKey=@"fixture-only"; gateway.fixtureKey=@"gateway-fixture";
+    RWJev *jev=[[RWJev alloc] initWithConfiguration:config typeSafeStore:direct gatewayStore:gateway];
+    NSArray *words=@[@"邮箱",@"油箱"]; __block NSInteger outcome=-1;
+    BOOL (^allow)(void)=^BOOL{return YES;};
+    void (^result)(NSInteger)=^(NSInteger n){outcome=n;};
+    fixtureStatus=200; fixtureChoice=@"w1"; fixtureCount=0;
+    [jev request:words code:@"youxiang" context:@"汽车" provider:RWJevTypeSafe maySend:allow completion:result];
+    spin(0.65); CHECK(outcome==1 && fixtureCount==1);
+    CHECK([fixtureRequest.URL.absoluteString isEqual:@"https://api.typesafe.ai/v1/systemone"]);
+    CHECK([[fixtureRequest valueForHTTPHeaderField:@"Authorization"] isEqual:@"Bearer fixture-only"]);
+    NSDictionary *body=bodyOfRequest(fixtureRequest);
+    CHECK([body[@"model"] isEqual:@"jev-latest"] && [body[@"state"][@"上文"] isEqual:@"汽车"]);
+    CHECK([body[@"questions"][@"word"][@"criteria"][@"w1"] isEqual:@"油箱"]);
+    outcome=-1;
+    double startHit=NSProcessInfo.processInfo.systemUptime;
+    [jev request:words code:@"youxiang" context:@"汽车" provider:RWJevTypeSafe maySend:allow completion:result];
+    while (outcome==-1 && NSProcessInfo.processInfo.systemUptime-startHit<0.3) spin(0.001);
+    CHECK(outcome==1 && fixtureCount==1);
+    printf("Verified identical Jev query, one transport call across two requests, warm %.2f ms.\n",1000*(NSProcessInfo.processInfo.systemUptime-startHit));
+    outcome=-1;
+    [jev request:words code:@"youxiang" context:@"汽车" provider:RWJevTypeSafe maySend:^BOOL{return NO;} completion:result];
+    spin(0.01); CHECK(outcome==-1 && fixtureCount==1);
+    NSArray *reordered=@[@"油箱",@"邮箱"]; fixtureChoice=@"w0";
+    [jev request:reordered code:@"youxiang" context:@"汽车" provider:RWJevTypeSafe maySend:allow completion:result];
+    spin(0.35); CHECK(outcome==0 && fixtureCount==2);
+    [jev clearCache]; fixtureChoice=@"none"; outcome=-1;
+    [jev request:words code:@"youxiang" context:@"汽车" provider:RWJevTypeSafe maySend:allow completion:result];
+    spin(0.5); CHECK(outcome==NSNotFound);
+    fixtureChoice=@"w99"; outcome=-1;
+    [jev request:words code:@"youxiang" context:@"汽车" provider:RWJevTypeSafe maySend:allow completion:result];
+    spin(0.5); CHECK(outcome==-1 && jev.lastIssue.length);
+    [jev settingsChanged]; fixtureStatus=401;
+    [jev request:words code:@"youxiang" context:@"汽车" provider:RWJevTypeSafe maySend:allow completion:result];
+    spin(0.5); CHECK(outcome==-1 && [jev.lastIssue containsString:@"密钥"]);
+    NSUInteger before=fixtureCount;
+    [jev request:words code:@"youxiang" context:@"汽车" provider:RWJevTypeSafe maySend:allow completion:result];
+    spin(0.3); CHECK(fixtureCount==before);
+    [jev settingsChanged]; fixtureStatus=200;
+    NSString *dir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    CHECK([RWEngine startWithData:dataDir user:dir]);
+    NSString *suite=[@"test.rimewhale.jev." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [d setBool:NO forKey:RWJevEnabled]; [d setBool:NO forKey:@"privateMode"]; [d setObject:@"" forKey:@"ollamaModel"];
+    RWTestHost *h=[RWTestHost new];
+    RWSession *s=[[RWSession alloc] initWithClient:(id)h learning:nil panel:nil defaults:d jev:jev];
+    type(s,h,@"qiche"); CHECK(choose(s,h,@"汽车")); type(s,h,@"youxiang"); spin(0.3);
+    CHECK(fixtureCount==before && [s.suggestedWord isEqual:@"油箱"]);
+    [s cancel];
+    [d setBool:YES forKey:RWJevEnabled];
+    CHECK(RWActiveJevProvider(d)==RWJevTypeSafe); // settings from 0.2.0
+    [NSNotificationCenter.defaultCenter postNotificationName:RWModelSettingsChanged object:d];
+    type(s,h,@"qiche"); CHECK(choose(s,h,@"汽车")); type(s,h,@"youxiang");
+    NSUInteger oil=[[s.choices valueForKey:@"text"] indexOfObject:@"油箱"]; CHECK(oil<16);
+    fixtureChoice=[NSString stringWithFormat:@"w%lu",(unsigned long)oil];
+    spin(0.5); CHECK(fixtureCount==before+1 && [s.suggestedWord isEqual:@"油箱"]);
+    CHECK([s.choices.firstObject.text isEqual:@"邮箱"]);
+    CHECK(press(s,h,@"\t",48,0) && [h.document hasSuffix:@"汽车油箱"]);
+    before=fixtureCount;
+    type(s,h,@"qiche"); [s setPrivate:YES]; spin(0.3); CHECK(fixtureCount==before);
+    type(s,h,@"qiche"); CHECK(choose(s,h,@"汽车")); type(s,h,@"youxiang"); spin(0.3);
+    CHECK(fixtureCount==before && !s.suggestedWord);
+    [s setPrivate:NO]; type(s,h,@"qiche"); CHECK(choose(s,h,@"汽车")); type(s,h,@"youxiang");
+    [s cancel]; spin(0.3); CHECK(fixtureCount==before);
+    // Change provider before the debounce expires. Text already composed for the old route stays local.
+    type(s,h,@"qiche"); CHECK(choose(s,h,@"汽车")); type(s,h,@"youxiang");
+    RWSetJevProvider(d,RWJevVercel); spin(0.3); CHECK(fixtureCount==before);
+    [s cancel];
+    NSUserDefaults *reopened=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    CHECK(RWActiveJevProvider(reopened)==RWJevVercel);
+    type(s,h,@"qiche"); CHECK(choose(s,h,@"汽车")); type(s,h,@"youxiang");
+    spin(0.5); CHECK(fixtureCount==before+1 && [s.suggestedWord isEqual:@"油箱"]);
+    CHECK([fixtureRequest.URL.absoluteString isEqual:@"https://ai-gateway.vercel.sh/typesafe/v1/systemone"]);
+    CHECK([[fixtureRequest valueForHTTPHeaderField:@"Authorization"] isEqual:@"Bearer gateway-fixture"]);
+    body=bodyOfRequest(fixtureRequest);
+    CHECK([body[@"model"] isEqual:@"typesafe-ai/jev"] && [body[@"state"][@"拼音"] isEqual:@"youxiang"]);
+    CHECK([s.choices.firstObject.text isEqual:@"邮箱"]);
+    CHECK(press(s,h,@"\t",48,0) && [h.document hasSuffix:@"汽车油箱"]);
+    before=fixtureCount;
+    [s setPrivate:YES]; type(s,h,@"qiche"); CHECK(choose(s,h,@"汽车")); type(s,h,@"youxiang");
+    spin(0.3); CHECK(fixtureCount==before && !s.suggestedWord);
+    [s setPrivate:NO]; type(s,h,@"qiche"); CHECK(choose(s,h,@"汽车")); type(s,h,@"youxiang");
+    RWSetJevProvider(d,RWJevOff); spin(0.3); CHECK(fixtureCount==before && !s.suggestedWord);
+    [s cancel]; gateway.fixtureKey=nil; RWSetJevProvider(d,RWJevVercel);
+    type(s,h,@"qiche"); CHECK(choose(s,h,@"汽车")); type(s,h,@"youxiang");
+    spin(0.45); CHECK(fixtureCount==before && [jev.lastIssue containsString:@"密钥"]);
+    CHECK(!s.suggestedWord && [s.choices.firstObject.text isEqual:@"邮箱"]);
+    CHECK(press(s,h,@" ",49,0) && [h.document hasSuffix:@"汽车邮箱"]);
+    [jev settingsChanged]; gateway.fixtureKey=@"gateway-fixture"; fixtureStatus=402; outcome=-1;
+    [jev request:words code:@"youxiang" context:@"汽车" provider:RWJevVercel maySend:allow completion:result];
+    spin(0.5); CHECK(outcome==-1 && [jev.lastIssue containsString:@"Vercel"]);
+    before=fixtureCount;
+    [jev request:words code:@"youxiang" context:@"汽车" provider:RWJevVercel maySend:allow completion:result];
+    spin(0.3); CHECK(fixtureCount==before);
+    [s cancel]; [d setObject:@"qwen3.8:latest" forKey:@"ollamaModel"]; RWSetJevProvider(d,RWJevOff);
+    CHECK([RWModelStatus(d) isEqual:@"本地 LLM"]);
+    RWSetJevProvider(d,RWJevTypeSafe); fixtureStatus=200; fixtureConfidence=@0.95;
+    CHECK([RWModelStatus(d) containsString:@"TypeSafe"]);
+    type(s,h,@"qiche"); CHECK(choose(s,h,@"汽车")); type(s,h,@"youxiang");
+    spin(0.6); CHECK([s.choices.firstObject.text isEqual:@"油箱"]);
+    CHECK(press(s,h,@" ",49,0) && [h.document hasSuffix:@"汽车油箱"]);
+    [s leave];
+    // Even a highly confident Jev response should offer Tab beside a learned first.
+    RWLearning *habits=[[RWLearning alloc] initWithPath:[dir stringByAppendingPathComponent:@"jev-habits.sqlite3"]];
+    for (int i=0;i<2;i++) [habits accept:@"邮箱" code:@"youxiang" script:NO cue:@"汽车" explicit:YES generated:NO oldWord:nil oldCode:nil deletionDebit:0];
+    s=[[RWSession alloc] initWithClient:(id)h learning:habits panel:nil defaults:d jev:jev];
+    type(s,h,@"qiche"); CHECK(choose(s,h,@"汽车")); type(s,h,@"youxiang");
+    oil=[[s.choices valueForKey:@"text"] indexOfObject:@"油箱"]; CHECK(oil<16);
+    fixtureChoice=[NSString stringWithFormat:@"w%lu",(unsigned long)oil];
+    spin(0.6);
+    CHECK(s.choices.firstObject.habitual && [s.choices.firstObject.text isEqual:@"邮箱"] && [s.suggestedWord isEqual:@"油箱"]);
+    CHECK(press(s,h,@"\t",48,0) && [h.document hasSuffix:@"汽车油箱"]);
+    if ([RWPG200 installed]) {
+        [s leave]; [d setBool:YES forKey:@"jevWithPG200"]; [d setBool:YES forKey:@"pg200AutoFirst"];
+        RWJev *hybridJev=[[RWJev alloc] initWithConfiguration:config typeSafeStore:direct gatewayStore:gateway];
+        RWSession *hybrid=[[RWSession alloc] initWithClient:(id)h learning:nil panel:nil defaults:d jev:hybridJev];
+        fixtureConfidence=@0.80; before=fixtureCount;
+        for (int trial=0;trial<2;trial++) {
+            [hybrid cancel]; [h.document setString:@"课程同时涉及物理与"]; h.selectedRange=NSMakeRange(h.document.length,0);
+            type(hybrid,h,@"huaxue"); CHECK(choose(hybrid,h,@"化学")); type(hybrid,h,@"lihua");
+            NSUInteger other=[[hybrid.choices valueForKey:@"text"] indexOfObject:@"礼花"]; CHECK(other<16);
+            fixtureChoice=[NSString stringWithFormat:@"w%lu",(unsigned long)other];
+            if (!trial) {
+                spin(0.14); CHECK(hybrid.pg200Finished && [hybrid.choices.firstObject.text isEqual:@"理化"] && fixtureCount==before);
+            }
+            spin(0.4); CHECK(fixtureCount==before+1 && [hybrid.choices.firstObject.text isEqual:@"理化"]);
+            CHECK([hybrid.choices[1].text isEqual:@"礼花"] && [hybrid.suggestedWord isEqual:@"礼花"]);
+            CHECK([bodyOfRequest(fixtureRequest)[@"state"][@"上文"] isEqual:@"化学"]);
+            CHECK(press(hybrid,h,@"2",19,0) && [h.document hasSuffix:@"化学礼花"]);
+        }
+        [hybrid leave]; [hybridJev close];
+        puts("PASS: PG200 first, Jev second, stable cold/cached arrival order, verified cloud suffix only and numeric commit.");
+    }
+    fixtureConfidence=nil;
+    [s leave]; [jev close]; [d removePersistentDomainForName:suite];
+    [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
+    puts("PASS: direct and Vercel HTTPS routes, separate auth, 0.2 migration, offline default, Tab commit, abstention, 401/402 backoff, missing gateway key, private mode and provider-switch cancellation (intercepted transport).");
+    return 0;
+}
+// Text already in the editor is a local-model input, distinct from the
+// committed-session suffix permitted for a remote provider.
+int RWPG200Tests(NSString *dataDir) {
+    NSString *dir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    CHECK([RWPG200 installed] && [RWEngine startWithData:dataDir user:dir]);
+    NSString *suite=[@"test.rimewhale.pg200." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [d setBool:NO forKey:RWJevEnabled]; [d setBool:YES forKey:@"pg200Enabled"];
+    [d setBool:YES forKey:@"pg200AutoFirst"];
+    RWTestHost *h=[RWTestHost new];
+    NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
+    config.protocolClasses=@[RWFixtureProtocol.class];
+    RWFixtureKeyStore *store=[RWFixtureKeyStore new]; store.fixtureKey=@"fixture";
+    RWJev *jev=[[RWJev alloc] initWithConfiguration:config typeSafeStore:store gatewayStore:store];
+    RWLearning *habits=[[RWLearning alloc] initWithPath:[dir stringByAppendingPathComponent:@"preferences.sqlite3"]];
+    RWSession *s=[[RWSession alloc] initWithClient:(id)h learning:habits panel:nil defaults:d jev:jev];
+    [s setTraditional:NO]; [s setMode:RWChinese];
+    NSString *prefix=@"课程同时涉及物理与化学";
+    void (^compose)(NSString *,NSString *)=^(NSString *context,NSString *code){
+        [s cancel]; [h.document setString:context]; h.selectedRange=NSMakeRange(context.length,0); type(s,h,code);
+    };
+    void (^settle)(void)=^{
+        NSDate *until=[NSDate dateWithTimeIntervalSinceNow:2];
+        while (!s.pg200Finished && until.timeIntervalSinceNow>0) spin(0.002);
+    };
+    compose(prefix,@"lihua"); settle();
+    CHECK([s.choices.firstObject.text isEqual:@"理化"]);
+    CHECK(press(s,h,@" ",49,0) && [h.document isEqual:[prefix stringByAppendingString:@"理化"]]);
+    [d setBool:NO forKey:@"pg200AutoFirst"]; compose(prefix,@"lihua"); settle();
+    CHECK([s.choices.firstObject.text isEqual:@"梨花"] && [s.suggestedWord isEqual:@"理化"]);
+    CHECK(press(s,h,@"\t",48,0) && [h.document hasSuffix:@"理化"]);
+    [d setBool:YES forKey:@"pg200AutoFirst"];
+    compose(prefix,@"lihua"); press(s,h,@"",125,0); spin(0.15);
+    CHECK(!s.pg200Finished && !s.suggestedWord && [s.choices.firstObject.text isEqual:@"梨花"]);
+    compose(prefix,@"lihua"); [h.document replaceCharactersInRange:NSMakeRange(0,1) withString:@"无"]; settle();
+    CHECK(!s.suggestedWord && [s.choices.firstObject.text isEqual:@"梨花"]);
+    compose([prefix stringByAppendingString:@"\n"],@"lihua"); spin(0.1); CHECK(!s.pg200Finished && !s.suggestedWord);
+    [s setPrivate:YES]; compose(prefix,@"lihua"); spin(0.1); CHECK(!s.pg200Finished && !s.suggestedWord);
+    [s setPrivate:NO]; compose(prefix,@"lihua"); NSUInteger sent=fixtureCount;
+    RWSetJevProvider(d,RWJevVercel); spin(0.35);
+    CHECK(!s.pg200Finished && !s.suggestedWord && fixtureCount==sent);
+    RWSetJevProvider(d,RWJevOff);
+    for (int n=0;n<2;n++) [habits accept:@"梨花" code:@"lihua" script:NO cue:nil explicit:YES generated:NO oldWord:nil oldCode:nil deletionDebit:0];
+    compose(prefix,@"lihua"); settle();
+    CHECK([s.choices.firstObject.text isEqual:@"梨花"] && s.choices.firstObject.habitual && [s.suggestedWord isEqual:@"理化"]);
+    [s setTraditional:YES]; compose(@"課程同時涉及物理與化學",@"lihua"); settle();
+    CHECK([s.choices.firstObject.text isEqual:@"理化"] && s.pg200Result);
+    [s leave]; [d removePersistentDomainForName:suite];
+    [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
+    puts("PASS: real PG200 in process, native host context, Space and Tab, traditional text, deliberate habits, navigation, host edit, paragraph boundary, private mode, and no host text sent on switching to Jev.");
+    return 0;
+}
+int RWKeyTest(void) {
+    NSString *service=[@"test.rimewhale." stringByAppendingString:NSUUID.UUID.UUIDString];
+    RWJevKeyStore *store=[[RWJevKeyStore alloc] initWithService:service provider:RWJevTypeSafe];
+    RWJevKeyStore *gateway=[[RWJevKeyStore alloc] initWithService:service provider:RWJevVercel];
+    @try {
+        OSStatus status=errSecSuccess;
+        CHECK([store saveKey:@"synthetic-fixture-A"]==errSecSuccess);
+        CHECK([[store readKey:&status] isEqual:@"synthetic-fixture-A"] && status==errSecSuccess);
+        CHECK(![gateway readKey:&status] && status==errSecItemNotFound);
+        CHECK([gateway saveKey:@"gateway-fixture"]==errSecSuccess);
+        CHECK([store saveKey:@"synthetic-fixture-B"]==errSecSuccess);
+        CHECK([[store readKey:&status] isEqual:@"synthetic-fixture-B"]);
+        CHECK([store removeKey]==errSecSuccess);
+        CHECK(![store readKey:&status] && status==errSecItemNotFound);
+        CHECK([[gateway readKey:&status] isEqual:@"gateway-fixture"]);
+        CHECK([gateway removeKey]==errSecSuccess);
+        CHECK(![gateway readKey:&status] && status==errSecItemNotFound);
+    } @finally { [store removeKey]; [gateway removeKey]; }
+    puts("PASS: macOS Keychain add, read, update and delete with a unique temporary synthetic credential.");
+    return 0;
+}

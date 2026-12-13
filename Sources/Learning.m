@@ -1,0 +1,300 @@
+#import "Learning.h"
+#import "English.h"
+#import <sqlite3.h>
+#import <math.h>
+#import <CommonCrypto/CommonDigest.h>
+
+static void bindString(sqlite3_stmt *stmt, int index, NSString *text) {
+    sqlite3_bind_text(stmt,index,text.UTF8String,-1,SQLITE_TRANSIENT);
+}
+static BOOL shortWord(NSString *word) {
+    return word.length && word.length<=12 &&
+        [word rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet.invertedSet].location==NSNotFound;
+}
+static BOOL allowedWord(NSString *word, NSString *code) {
+    return shortWord(word) && code.length && code.length<=32;
+}
+static BOOL englishWordPair(NSString *word, NSString *code) {
+    static NSCharacterSet *invalid;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{ invalid=[[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'-"] invertedSet]; });
+    return word.length && word.length<=64 && code.length && code.length<=64 &&
+        [word rangeOfCharacterFromSet:invalid].location==NSNotFound &&
+        [code rangeOfCharacterFromSet:invalid].location==NSNotFound;
+}
+// Match a short preceding word locally without storing it alongside the next word.
+static NSString *cueKey(NSString *cue) {
+    if (!shortWord(cue)) return @"";
+    NSData *bytes=[cue dataUsingEncoding:NSUTF8StringEncoding];
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(bytes.bytes,(CC_LONG)bytes.length,digest);
+    return [[NSData dataWithBytes:digest length:sizeof(digest)] base64EncodedStringWithOptions:0];
+}
+
+@implementation RWLearning {
+    sqlite3 *_db;
+}
+- (instancetype)initWithPath:(NSString *)path {
+    if (!(self=[super init])) return nil;
+    if (sqlite3_open(path.fileSystemRepresentation,&_db)!=SQLITE_OK) return nil;
+    sqlite3_busy_timeout(_db,100);
+    const char *schema=
+        "CREATE TABLE IF NOT EXISTS retained_word(script INTEGER,code TEXT,word TEXT,PRIMARY KEY(script,code,word));"
+        "CREATE TABLE IF NOT EXISTS preference (script INTEGER, code TEXT, word TEXT, score REAL NOT NULL, repairs INTEGER NOT NULL, updated REAL NOT NULL, PRIMARY KEY(script,code,word));"
+        "CREATE TABLE IF NOT EXISTS choice_evidence (script INTEGER, code TEXT, cue TEXT, word TEXT, score REAL NOT NULL, repairs INTEGER NOT NULL, updated REAL NOT NULL, PRIMARY KEY(script,code,cue,word));"
+        "CREATE INDEX IF NOT EXISTS english_choice_word ON choice_evidence(word,code) WHERE script=2 AND cue=''";
+    if (sqlite3_exec(_db,schema,NULL,NULL,NULL)!=SQLITE_OK) return nil;
+    return self;
+}
+- (BOOL)changeRetainedWord:(NSString *)word code:(NSString *)code script:(BOOL)script sql:(const char *)sql {
+    if (!allowedWord(word,code) || word.length<2) return NO;
+    sqlite3_stmt *stmt=NULL;
+    if (sqlite3_prepare_v2(_db,sql,-1,&stmt,NULL)!=SQLITE_OK) return NO;
+    sqlite3_bind_int(stmt,1,script); bindString(stmt,2,code); bindString(stmt,3,word);
+    BOOL changed=sqlite3_step(stmt)==SQLITE_DONE && sqlite3_changes(_db)>0;
+    sqlite3_finalize(stmt); return changed;
+}
+- (BOOL)rememberWord:(NSString *)word code:(NSString *)code script:(BOOL)script {
+    return [self changeRetainedWord:word code:code script:script sql:"INSERT OR IGNORE INTO retained_word VALUES(?,?,?)"];
+}
+- (void)forgetRetainedWord:(NSString *)word code:(NSString *)code script:(BOOL)script {
+    [self changeRetainedWord:word code:code script:script sql:"DELETE FROM retained_word WHERE script=? AND code=? AND word=?"];
+}
+- (void)dealloc { if (_db) sqlite3_close(_db); }
+- (BOOL)update:(NSString *)word code:(NSString *)code script:(NSInteger)script cueKey:(NSString *)key delta:(double)delta repairs:(int)repairs {
+    sqlite3_stmt *stmt=NULL;
+    const char *sql="INSERT INTO choice_evidence(script,code,cue,word,score,repairs,updated) VALUES(?,?,?,?,?,?,?) "
+        "ON CONFLICT(script,code,cue,word) DO UPDATE SET score=max(-6,min(6,score/(1+max(0,excluded.updated-updated)/2592000)+excluded.score)), "
+        "repairs=min(5,repairs+excluded.repairs), updated=excluded.updated";
+    if (sqlite3_prepare_v2(_db,sql,-1,&stmt,NULL)!=SQLITE_OK) return NO;
+    sqlite3_bind_int(stmt,1,script); bindString(stmt,2,code); bindString(stmt,3,key); bindString(stmt,4,word);
+    sqlite3_bind_double(stmt,5,delta); sqlite3_bind_int(stmt,6,repairs);
+    sqlite3_bind_double(stmt,7,NSDate.date.timeIntervalSince1970);
+    BOOL ok=sqlite3_step(stmt)==SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    return ok;
+}
+// Return the effective debit so that a verified retype can undo exactly this
+// edit, including a debit limited by the existing score floor.
+- (double)recordDeletion:(NSString *)word code:(NSString *)code script:(NSInteger)script cue:(NSString *)cue {
+    BOOL english=script==RWEnglishLearningScope;
+    if (english) { word=word.lowercaseString; code=code.lowercaseString; }
+    if (!(english ? englishWordPair(word,code) : allowedWord(word,code)) || sqlite3_exec(_db,"BEGIN IMMEDIATE",NULL,NULL,NULL)!=SQLITE_OK) return 0;
+    NSString *key=cueKey(cue);
+    double previous=0;
+    sqlite3_stmt *stmt=NULL;
+    BOOL ok=sqlite3_prepare_v2(_db,"SELECT score,updated FROM choice_evidence WHERE script=? AND code=? AND cue=? AND word=?",-1,&stmt,NULL)==SQLITE_OK;
+    if (ok) {
+        sqlite3_bind_int(stmt,1,script); bindString(stmt,2,code); bindString(stmt,3,key); bindString(stmt,4,word);
+        int rc=sqlite3_step(stmt);
+        if (rc==SQLITE_ROW) {
+            double age=MAX(0,NSDate.date.timeIntervalSince1970-sqlite3_column_double(stmt,1));
+            previous=sqlite3_column_double(stmt,0)/(1+age/2592000.);
+        } else ok=rc==SQLITE_DONE;
+    }
+    sqlite3_finalize(stmt);
+    double debit=MIN(1.25,MAX(0,previous+6));
+    if (ok) ok=[self update:word code:code script:script cueKey:key delta:-debit repairs:0];
+    if (ok && sqlite3_exec(_db,"COMMIT",NULL,NULL,NULL)==SQLITE_OK) return debit;
+    sqlite3_exec(_db,"ROLLBACK",NULL,NULL,NULL);
+    return 0;
+}
+- (void)accept:(NSString *)word code:(NSString *)code script:(NSInteger)script cue:(NSString *)cue explicit:(BOOL)explicitChoice generated:(BOOL)generated oldWord:(NSString *)oldWord oldCode:(NSString *)oldCode deletionDebit:(double)debit {
+    BOOL english=script==RWEnglishLearningScope;
+    if (english) {
+        word=word.lowercaseString; code=code.lowercaseString;
+        oldWord=oldWord.lowercaseString; oldCode=oldCode.lowercaseString;
+    }
+    BOOL validOld=english ? englishWordPair(oldWord,oldCode) : allowedWord(oldWord,oldCode);
+    BOOL changed=validOld && ![word isEqual:oldWord];
+    if ((!english && !explicitChoice && !changed && !debit) || !(english ? englishWordPair(word,code) : allowedWord(word,code))) return;
+    NSString *key=cueKey(cue);
+    if (sqlite3_exec(_db,"BEGIN IMMEDIATE",NULL,NULL,NULL)!=SQLITE_OK) return;
+    BOOL ok=YES;
+    if (!changed && debit>0 && validOld)
+        ok=[self update:oldWord code:oldCode script:script cueKey:key delta:debit repairs:0];
+    if (ok && (english ? (changed || !validOld) : (explicitChoice || changed)))
+        ok=[self update:word code:code script:script cueKey:key delta:changed ? 4 : (explicitChoice ? 0.8 : 0.2) repairs:(explicitChoice && generated ? 1 : 0)];
+    if (ok && changed) {
+        ok=[self update:oldWord code:oldCode script:script cueKey:key delta:-4+debit repairs:0];
+        if (ok && ![code isEqual:oldCode])
+            ok=[self update:word code:oldCode script:script cueKey:@"*" delta:2 repairs:1];
+    }
+    if (!ok || sqlite3_exec(_db,"COMMIT",NULL,NULL,NULL)!=SQLITE_OK)
+        sqlite3_exec(_db,"ROLLBACK",NULL,NULL,NULL);
+}
+- (NSArray<RWCandidate *> *)rankEnglish:(NSArray<RWCandidate *> *)items token:(NSString *)token expansion:(NSString *)expansion {
+    if (!items.count) return items;
+    NSString *code=token.lowercaseString;
+    NSMutableArray<RWCandidate *> *choices=items.mutableCopy;
+    NSMutableArray *words=[NSMutableArray arrayWithCapacity:items.count];
+    for (RWCandidate *item in items) [words addObject:item.text.lowercaseString];
+    // Bring back personal completions beyond the static prefix list, after repeated use.
+    sqlite3_stmt *prefix=NULL;
+    const char *find="SELECT word FROM choice_evidence WHERE script=2 AND cue='' AND word>=?1 AND word < ?1||char(127) "
+        "GROUP BY word HAVING sum(score/(1+max(0,?2-updated)/2592000))>=1.4 ORDER BY sum(score) DESC,word LIMIT 8";
+    double now=NSDate.date.timeIntervalSince1970;
+    if (code.length>=3 && sqlite3_prepare_v2(_db,find,-1,&prefix,NULL)==SQLITE_OK) {
+        bindString(prefix,1,code); sqlite3_bind_double(prefix,2,now);
+        while (sqlite3_step(prefix)==SQLITE_ROW) {
+            NSString *word=@((const char *)sqlite3_column_text(prefix,0));
+            if ([words containsObject:word]) continue;
+            RWCandidate *added=[RWCandidate word:RWEnglishCaseLike(word,token) index:-1];
+            added.english=YES; [choices addObject:added]; [words addObject:word];
+        }
+    }
+    sqlite3_finalize(prefix);
+    NSMutableDictionary<NSString *,NSNumber *> *scores=[NSMutableDictionary dictionary];
+    NSData *json=[NSJSONSerialization dataWithJSONObject:words options:0 error:nil];
+    NSString *list=[[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    // The central evidence table also holds Chinese. Both indexed branches isolate English.
+    const char *sql=
+        "SELECT word,code,score,updated,0 FROM choice_evidence WHERE script=2 AND cue='' AND word IN (SELECT value FROM json_each(?1)) "
+        "UNION ALL SELECT word,code,score,updated,1 FROM choice_evidence WHERE script=2 AND code=?2 AND cue='*' AND repairs>=2";
+    sqlite3_stmt *stmt=NULL;
+    if (sqlite3_prepare_v2(_db,sql,-1,&stmt,NULL)!=SQLITE_OK) return items;
+    bindString(stmt,1,list); bindString(stmt,2,code);
+    NSMutableDictionary<NSString *,NSNumber *> *other=[NSMutableDictionary dictionary];
+    while (sqlite3_step(stmt)==SQLITE_ROW) {
+        NSString *word=@((const char *)sqlite3_column_text(stmt,0));
+        NSString *usedCode=@((const char *)sqlite3_column_text(stmt,1));
+        BOOL alias=sqlite3_column_int(stmt,4)!=0;
+        double age=MAX(0,now-sqlite3_column_double(stmt,3));
+        double value=sqlite3_column_double(stmt,2)/(1+age/2592000.);
+        if (alias && ![words containsObject:word]) {
+            RWCandidate *added=[RWCandidate word:RWEnglishCaseLike(word,token) index:-1];
+            added.english=YES; [choices addObject:added]; [words addObject:word];
+        }
+        if ([usedCode isEqual:code]) scores[word]=@(scores[word].doubleValue+value);
+        else other[word]=@(other[word].doubleValue+value);
+    }
+    sqlite3_finalize(stmt);
+    if (!scores.count && !other.count) return items;
+    NSString *first=items.firstObject.text;
+    NSMutableDictionary *priorityByText=[NSMutableDictionary dictionary];
+    for (RWCandidate *item in choices) {
+        NSString *word=item.text.lowercaseString;
+        double local=scores[word].doubleValue;
+        double shared=token.length<3 ? 0 : MAX(-1.2,MIN(1.2,0.4*other[word].doubleValue));
+        double priority=local+shared;
+        item.habitual=priority>=1.4; item.disfavored=local<0;
+        if ([item.text isEqual:first]) {
+            // Preserve complete words against preferences learned for other spellings.
+            priority += [word isEqual:code] ? 1.4 : 0.9;
+        }
+        if ([item.text isEqual:expansion]) priority+=20;
+        priorityByText[item.text]=@(priority);
+    }
+    return [choices sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(RWCandidate *a,RWCandidate *b){
+        return [priorityByText[b.text] compare:priorityByText[a.text]];
+    }];
+}
+- (NSArray<RWCandidate *> *)rank:(NSArray<RWCandidate *> *)items code:(NSString *)code script:(BOOL)script cue:(NSString *)cue {
+    if (!items.count) return items;
+    NSMutableArray *choices=items.mutableCopy;
+    NSMutableSet *known=[NSMutableSet setWithArray:[items valueForKey:@"text"]];
+    sqlite3_stmt *saved=NULL;
+    if (sqlite3_prepare_v2(_db,"SELECT word FROM retained_word WHERE script=? AND code=? ORDER BY rowid DESC LIMIT 32",-1,&saved,NULL)==SQLITE_OK) {
+        sqlite3_bind_int(saved,1,script); bindString(saved,2,code);
+        NSUInteger position=MIN(3,choices.count);
+        while (sqlite3_step(saved)==SQLITE_ROW) {
+            NSString *word=@((const char *)sqlite3_column_text(saved,0));
+            if (![known containsObject:word]) {
+                [choices insertObject:[RWCandidate word:word index:-2] atIndex:position++];
+                [known addObject:word];
+            }
+        }
+    }
+    sqlite3_finalize(saved);
+    NSString *first=items.firstObject.text;
+    NSString *ganj=script ? @"感覺" : @"感觉";
+    if ([code isEqual:@"ganj"] && [known containsObject:ganj]) first=ganj;
+    NSMutableDictionary<NSString *,NSNumber *> *scores=[@{first:@1} mutableCopy];
+    NSMutableDictionary<NSString *,NSNumber *> *evidence=[NSMutableDictionary dictionary];
+
+    // The legacy score pooled space confirmations and deliberate selections.
+    // Keep its tie-breaking value and independently verified correction aliases.
+    const char *sql="SELECT word,score,repairs,updated,0 FROM preference WHERE script=?1 AND code=?2 "
+        "UNION ALL SELECT word,score,repairs+CASE WHEN cue='*' THEN coalesce((SELECT p.repairs FROM preference p "
+        "WHERE p.script=e.script AND p.code=e.code AND p.word=e.word),0) ELSE 0 END, updated,CASE cue WHEN '' THEN 1 WHEN '*' THEN 3 ELSE 2 END "
+        "FROM choice_evidence e WHERE script=?1 AND code=?2 AND cue IN ('','*',?3)";
+    sqlite3_stmt *stmt=NULL;
+    if (sqlite3_prepare_v2(_db,sql,-1,&stmt,NULL)==SQLITE_OK) {
+        sqlite3_bind_int(stmt,1,script); bindString(stmt,2,code); bindString(stmt,3,cueKey(cue));
+        NSTimeInterval now=NSDate.date.timeIntervalSince1970;
+        while (sqlite3_step(stmt)==SQLITE_ROW) {
+            const char *raw=(const char *)sqlite3_column_text(stmt,0);
+            if (!raw) continue;
+            NSString *word=@(raw);
+            double age=MAX(0,now-sqlite3_column_double(stmt,3));
+            double score=sqlite3_column_double(stmt,1)/(1+age/2592000.);
+            int repairs=sqlite3_column_int(stmt,2), source=sqlite3_column_int(stmt,4);
+            if (source==3 && repairs<2) continue;
+            if (repairs>=2 && score>0 && ![known containsObject:word]) {
+                [known addObject:word];
+                [choices addObject:[RWCandidate word:word index:-2]];
+            }
+            if (source==0 && repairs<2) {
+                score=score>0 ? 0.35*score/(1+score) : MAX(-0.9,score);
+            } else {
+                score=MAX(-2.5,MIN(2.5,score));
+                if (source==2 && fabs(score)>=1.4) score*=3;
+                evidence[word]=@(evidence[word].doubleValue+score);
+            }
+            scores[word]=@(scores[word].doubleValue+score);
+        }
+    }
+    sqlite3_finalize(stmt);
+    for (RWCandidate *item in choices) {
+        double strength=evidence[item.text].doubleValue;
+        item.habitual=strength>=1.4;
+        item.disfavored=strength<0;
+    }
+    if (scores.count==1 && scores[first].doubleValue>=0 && [first isEqual:items.firstObject.text]) return choices;
+    // Negative feedback moves a neutral word down several positions while a
+    // user can still recover it without paging through every homophone.
+    NSDictionary<NSString *,NSNumber *> *ordering=scores;
+    for (NSNumber *value in scores.allValues) if (value.doubleValue<0) {
+        NSMutableDictionary *keys=[NSMutableDictionary dictionaryWithCapacity:choices.count];
+        [choices enumerateObjectsUsingBlock:^(RWCandidate *item, NSUInteger i, BOOL *stop){
+            double score=scores[item.text].doubleValue;
+            if (!keys[item.text]) keys[item.text]=score>0 ? @(score) : @(-(double)i-1+6*score);
+        }];
+        ordering=keys; break;
+    }
+    return [choices sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(RWCandidate *a,RWCandidate *b){
+        return [(ordering[b.text] ?: @0) compare:(ordering[a.text] ?: @0)];
+    }];
+}
+@end
+
+@implementation RWRepair {
+    NSUInteger _start;
+    NSTimeInterval _expires;
+}
+- (instancetype)initWithWord:(NSString *)word code:(NSString *)code start:(NSUInteger)start {
+    if (!(self=[super init]) || start==NSNotFound || (!allowedWord(word,code) && !englishWordPair(word,code))) return nil;
+    _word=word.copy; _code=code.copy; _start=start; _remainingText=word.copy;
+    _expires=NSProcessInfo.processInfo.systemUptime+15;
+    return self;
+}
+- (NSRange)remainingRange { return NSMakeRange(_start,_remainingText.length); }
+- (void)applyDeletion:(NSRange)range {
+    NSRange overlap=NSIntersectionRange(range,self.remainingRange);
+    if (overlap.length) {
+        _remainingText=[_remainingText stringByReplacingCharactersInRange:NSMakeRange(overlap.location-_start,overlap.length) withString:@""];
+        if (!_remainingText.length) _expires=NSProcessInfo.processInfo.systemUptime+15;
+    }
+    if (range.location<_start) _start-=MIN(range.length,_start-range.location);
+}
+- (BOOL)expectBackspaceAt:(NSRange)caret remainingText:(NSString *)text {
+    if (NSProcessInfo.processInfo.systemUptime>_expires || !_remainingText.length ||
+        !NSEqualRanges(caret,NSMakeRange(NSMaxRange(self.remainingRange),0)) || ![text isEqual:_remainingText]) return NO;
+    NSRange last=[_remainingText rangeOfComposedCharacterSequenceAtIndex:_remainingText.length-1];
+    [self applyDeletion:NSMakeRange(_start+last.location,last.length)];
+    return YES;
+}
+- (BOOL)readyAt:(NSRange)caret {
+    return NSProcessInfo.processInfo.systemUptime<=_expires && !_remainingText.length && NSEqualRanges(caret,NSMakeRange(_start,0));
+}
+@end
