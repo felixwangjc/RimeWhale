@@ -108,6 +108,7 @@ static NSPopUpButton *popup(NSView *parent, NSString *title, NSArray *items, NSI
 void RWShowPreferences(void) {
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
     NSAlert *alert=[NSAlert new]; alert.messageText=@"鲸输入法设置";
+    alert.icon=[NSBundle.mainBundle imageForResource:@"RimeWhale"];
     alert.informativeText=[NSString stringWithFormat:@"当前模型  %@\n组词时，⌃⌥G 转整句，⌃⌥T 中英互译，Tab 采纳。",RWModelStatus(d)];
     NSView *view=[[NSView alloc] initWithFrame:NSMakeRect(0,0,340,398)];
     alert.accessoryView=view;

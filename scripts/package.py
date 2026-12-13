@@ -31,6 +31,7 @@ with tempfile.TemporaryDirectory(dir=release) as stage:
     executable.parent.mkdir()
     info = {
         "CFBundleIdentifier": "local.rimewhale.installer",
+        "CFBundleIconFile": "RimeWhale.icns",
         "CFBundleName": "安装鲸输入法", "CFBundleExecutable": executable.name,
         "CFBundlePackageType": "APPL", "CFBundleShortVersionString": version,
         "CFBundleVersion": plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleVersion"],
@@ -40,6 +41,7 @@ with tempfile.TemporaryDirectory(dir=release) as stage:
     subprocess.run(["clang", "-fobjc-arc", "-O2", "-mmacosx-version-min=13.0",
                     "-framework", "Cocoa", str(root / "Resources/Installer.m"), "-o", str(executable)], check=True)
     shutil.copy2(root / "安装鲸输入法.command", resources / "install.sh")
+    shutil.copy2(app / "Contents/Resources/RimeWhale.icns", resources / "RimeWhale.icns")
     subprocess.run(["ditto", "-c", "-k", "--keepParent", "--norsrc", "--zlibCompressionLevel", "0",
                     str(app), str(resources / "InputMethod.zip")], check=True)
     subprocess.run(["codesign", "--force", "--sign", "-", str(installer)], check=True)
