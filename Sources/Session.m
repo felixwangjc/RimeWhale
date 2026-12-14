@@ -342,7 +342,7 @@ static BOOL englishText(RWCandidate *item) {
     RWJevProvider provider=RWActiveJevProvider(_defaults);
     BOOL apple=provider==RWJevOff && [model isEqual:RWAppleModelID];
     _appleMode=apple;
-    _novaMode=provider==RWJevOff && [_defaults boolForKey:@"novaEnabled"];
+    _novaMode=provider==RWJevOff && [_defaults boolForKey:@"novaEnabled"] && [RWNovaGPT2 installed];
     _hybrid=((apple || _novaMode) && _localPairWithPG) || (provider!=RWJevOff && [_defaults boolForKey:@"jevWithPG200"]);
     BOOL native=_hybrid || (provider==RWJevOff && [_defaults boolForKey:@"pg200Enabled"]);
     if (!_privateMode && !_partial && _choices.count>1) {

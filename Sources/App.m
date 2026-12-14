@@ -219,6 +219,7 @@ int RWTypingTest(NSString *dataDir);
 int RWEnglishBenchmark(NSString *dataDir);
 int RWGenerationBenchmark(NSString *dataDir,NSString *model);
 int RWModelTest(NSString *model);
+int RWOfflineSwitchTest(NSString *data, NSString *mode, NSString *legacy);
 int RWModelSessionTest(NSString *dataDir, NSString *model);
 int RWNativeTest(RWLearning *learning);
 int RWEvaluate(NSString *dataDir,NSString *file,NSString *model,BOOL offline,BOOL native);
@@ -229,6 +230,12 @@ int RWBenchmarkContext(NSString *route);
 int main(int argc, const char **argv) {
     @autoreleasepool {
         NSString *data=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Rime"];
+        if (argc==3 && !strcmp(argv[1],"--install-models")) {
+            int result=[RWModelStore installPack:@(argv[2])];
+            if (!result && !NSProcessInfo.processInfo.environment[@"RIMEWHALE_MODEL_DIR"])
+                RWNotifySettings(NSUserDefaults.standardUserDefaults);
+            return result;
+        }
         if (argc==3 && !strcmp(argv[1],"--migrate-models")) return [RWModelStore migrateFrom:@(argv[2])];
         if (argc==3 && !strcmp(argv[1],"--fetch-model")) return [RWModelStore fetch:@(argv[2])];
         if (argc==3 && !strcmp(argv[1],"--benchmark-context")) return RWBenchmarkContext(@(argv[2]));
@@ -275,6 +282,8 @@ int main(int argc, const char **argv) {
         if (argc==3 && !strcmp(argv[1],"--evaluate-apple")) return RWEvaluate(data,@(argv[2]),RWAppleModelID,NO,YES);
         if (argc==3 && !strcmp(argv[1],"--evaluate-pg200")) return RWEvaluate(data,@(argv[2]),nil,NO,YES);
         if (argc==2 && !strcmp(argv[1],"--pg200-test")) return RWPG200Tests(data);
+        if ((argc==3 || argc==4) && !strcmp(argv[1],"--test-offline-switch"))
+            return RWOfflineSwitchTest(data,@(argv[2]),argc==4 ? @(argv[3]) : nil);
         if (argc==2 && !strcmp(argv[1],"--offline-test")) return RWModelSessionTest(data,@"");
         if (argc==3 && !strcmp(argv[1],"--model-test")) return RWModelTest(@(argv[2]));
         if (argc==3 && !strcmp(argv[1],"--model-session-test")) return RWModelSessionTest(data,@(argv[2]));

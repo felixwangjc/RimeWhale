@@ -80,8 +80,8 @@ static NSError *issue(NSString *description) {
     @try {
         if (matches(file,_spec,YES) || self.cancelled) return;
         if (_legacy) {
-            // Older, incompatible weights are ignored. Migration never contacts the network.
-            if (matches(_legacy,_spec,YES)) self.failure=[self install:_legacy];
+            // Copy to a private staging file and verify before replacing a cached model.
+            self.failure=[self install:_legacy];
             return;
         }
         NSURL *url=[NSURL URLWithString:_spec[@"url"]];
@@ -160,12 +160,20 @@ static NSError *issue(NSString *description) {
     if (transfer.failure) { fprintf(stderr,"%s\n",transfer.failure.localizedDescription.UTF8String); return 1; }
     return 0;
 }
++ (int)installPack:(NSString *)folder {
+    NSURL *root=[NSURL fileURLWithPath:folder isDirectory:YES];
+    for (NSString *key in @[@"wanxiang",@"nova"]) {
+        NSDictionary *spec=manifest()[key];
+        if (!spec || [self run:key legacy:[root URLByAppendingPathComponent:spec[@"file"]]]) return 1;
+    }
+    return 0;
+}
 + (int)migrateFrom:(NSString *)resources {
     for (NSString *key in manifest()) {
         NSURL *root=[NSURL fileURLWithPath:resources isDirectory:YES];
         if ([key isEqual:@"wanxiang"]) root=[root URLByAppendingPathComponent:@"Rime"];
         NSURL *source=[root URLByAppendingPathComponent:manifest()[key][@"file"]];
-        if (matches(source,manifest()[key],NO) && [self run:key legacy:source]) return 1;
+        if (matches(source,manifest()[key],YES) && [self run:key legacy:source]) return 1;
     }
     return 0;
 }

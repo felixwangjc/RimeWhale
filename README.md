@@ -4,6 +4,8 @@ RimeWhale 是为 macOS 开发的中英文输入法。本地词典提供即时候
 
 ## 安装与试打
 
+从 [GitHub Releases](https://github.com/felixwangjc/RimeWhale/releases/latest) 下载精简版或文件名以 `-full.dmg` 结尾的完整版。精简版自带基础词库，离线可用。完整版附带万象和 Nova，安装时会将两者校验后放进共享缓存。同版本精简版也可以直接打开完整版补装。
+
 1. 在 Apple Silicon Mac 上打开发布 DMG，双击唯一的「安装鲸输入法.app」，也可将它拖到「应用程序」后打开。安装位置是当前用户的 `~/Library/Input Methods/RimeWhale.app`。程序使用本机临时签名，尚未进行 Apple 公证。
 2. 从菜单栏的输入法菜单选「鲸输入法」或「RimeWhale」。如果系统暂时未列出，可从「系统设置 → 键盘 → 文字输入 → 编辑 → ＋」添加。若系统仍未发现新输入源，注销账户再登录。
 3. 打 `ganj`，按空格得到「感觉」。打 `ganjin`，初始首选是「赶紧」。在菜单中勾选「繁體輸出」后，打 `ganjue` 可以得到「感覺」。
@@ -60,7 +62,7 @@ RimeWhale 是为 macOS 开发的中英文输入法。本地词典提供即时候
 
 ## 本地模型建议
 
-从 0.7.6 起，首次安装可直接使用「离线 · 仅词库」。万象（366 MiB）和 Nova（106 MiB）不随 DMG 分发。在「设置… → 配置模型 → 本地模型…」选中需要的模型并点「切换」后，才会从 `https://whale.nextg.ai/whale-v1/` 下载。下载失败或取消会保留原设置。文件通过大小和 SHA-256 校验后保存在 `~/Library/Application Support/RimeWhale/Models/<SHA-256>/`。升级时会自动迁移旧版内置的同一份模型，后续版本只要校验值相同即可复用。安装万象后，除「仅词库」外的模式还可沿用原来的万象组词能力。
+从 0.7.6 起，首次安装可直接使用「离线 · 仅词库」。万象（366 MiB）和 Nova（106 MiB）不随精简版分发。从 0.7.7 起，在「设置 → 下载离线模型」勾选一个或两个模型，点「下载并启用」，也可以在「配置模型 → 本地模型…」中选择模型并点「切换」。缺少的文件会从 `https://whale.nextg.ai/whale-v1/` 下载。选择两者会用万象组词、Nova 排序，下次输入立即生效。下载失败或取消会保留原设置，已完成的文件会保留。文件通过大小和 SHA-256 校验后保存在 `~/Library/Application Support/RimeWhale/Models/<SHA-256>/`。升级时会自动迁移旧版内置的同一份模型，后续版本只要校验值相同即可复用。安装万象后，除「仅词库」外的模式还可沿用原来的万象组词能力。
 
 Nova v1 是本地 GPT-2。打开「设置… → 配置模型 → 本地模型…」，选择「本机 · Nova GPT-2」。装有 PG200 时可选「Nova GPT-2 + PG200」或「仅 Nova GPT-2」。模型在本机后台给光标前的文字与前 16 个候选组成的续句打分。高置信度且能完整上屏的建议可升首选，联合模式优先采用 PG200 已通过门槛的首选。设置中的「PG200 或 Nova 优势明显时自动升为首选」可控制自动提升。个人常选词、英文和模糊候选沿用原有保护。选择其他模式时无需调用 Nova。
 
@@ -145,8 +147,8 @@ build/RimeWhale.app/Contents/MacOS/RimeWhale --model-test qwen3.8:latest
 
 ## 版本发布
 
-在 `Resources/Info.plist` 中递增版本号和构建号，运行 `./scripts/build.sh --build-only` 完成编译，测试通过后运行 `python3 scripts/package.py`。安装包保存在 `build/release/`。
+在 `Resources/Info.plist` 中递增版本号和构建号，运行 `./scripts/build.sh --build-only` 完成编译，测试通过后运行 `python3 scripts/package.py`。脚本先用 `scripts/export-models.py` 校验本地的两个模型，再生成精简版和完整版，保存在 `build/release/`。仅本地打包可加 `--local-only`。运行 `python3 Tests/model_store.py` 可验证四种安装状态和同一会话下的模型启用。
 
-本机已启用自动推送的工作副本会在 DMG 校验成功后，将 main 分支上的项目源码、资源、脚本、测试、文档及评测数据提交并创建 `v主版.次版.修订号` 标签。分支与标签一起推送到 origin。重打同一版本会保留原标签。网络恢复后可执行 `python3 scripts/push_version.py` 重试。构建缓存、工作目录、安装包、模型权重和本地凭据由忽略规则排除。
+本机已启用自动推送的工作副本会在 DMG 校验成功后，将 main 分支上的项目源码、资源、脚本、测试、文档及评测数据提交并创建 `v主版.次版.修订号` 标签。分支与标签一起推送到 origin。发布机还需用 GitHub CLI 登录具有发布权限的账号。脚本将两个 DMG 上传至同一 Release 草稿，核对远端大小和 SHA-256 后再发布。重试时保留原标签和已上传的文件，不会覆盖旧附件。网络恢复后可执行 `python3 scripts/push_version.py` 重试。构建缓存、工作目录、安装包、模型权重和本地凭据由忽略规则排除。
 
 新克隆默认仅在本地打包。确认 origin 地址后可用 `git config --local rimewhale.autoPushRemote "$(git remote get-url --push origin)"` 为该工作副本启用自动推送。运行 `git config --local --unset rimewhale.autoPushRemote` 可关闭。

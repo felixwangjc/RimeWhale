@@ -50,3 +50,22 @@ with tempfile.TemporaryDirectory() as temp:
     run("--offline-test")
     run("--typing-test")
     print("PASS: clean install, incompatible legacy model, migration, reuse and cache repair.")
+
+# Start the real session before installing any model. Restrict each fixture
+# to the files available in that particular installation.
+for mode in ("wanxiang", "nova", "both"):
+    with tempfile.TemporaryDirectory() as temp:
+        stage = Path(temp)
+        env = dict(os.environ, RIMEWHALE_MODEL_DIR=str(stage / "cache"))
+        legacy = stage / "legacy"
+        (legacy / "Rime").mkdir(parents=True)
+        for key, spec in specs.items():
+            if mode in (key, "both"):
+                folder = legacy / "Rime" if key == "wanxiang" else legacy
+                shutil.copyfile(root / "build/r2-models" / spec["file"], folder / spec["file"])
+        run("--test-offline-switch", mode, legacy)
+        run("--typing-test")
+        run("--self-test")
+        if mode == "both":
+            run("--install-models", root / "build/r2-models")
+        print("PASS: cold start with", mode, flush=True)

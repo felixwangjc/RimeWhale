@@ -32,9 +32,66 @@ void RWOpenSettings(void) {
     }];
 }
 
+// A batch is activated only once all requested files have been verified.
+// A successful first download remains reusable if the second one is cancelled.
+BOOL RWUseOfflineModels(NSUserDefaults *d, NSArray<NSString *> *keys, BOOL (^prepare)(NSString *key)) {
+    if (!keys.count) return NO;
+    for (NSString *key in keys) {
+        if (!prepare(key) || ![RWModelStore installed:key]) return NO;
+    }
+    BOOL nova=[keys containsObject:@"nova"];
+    [d setBool:NO forKey:@"dictionaryOnly"];
+    [d setBool:NO forKey:@"pg200Enabled"];
+    [d setBool:NO forKey:@"appleModelEnabled"];
+    [d setBool:nova forKey:@"novaEnabled"];
+    [d setBool:nova forKey:@"novaOnly"];
+    [d setObject:@"" forKey:@"ollamaModel"];
+    RWSetJevProvider(d,RWJevOff);
+    return YES;
+}
+
+static NSString *packTitle(void) {
+    NSUInteger count=([RWModelStore installed:@"wanxiang"] ? 1 : 0)+([RWModelStore installed:@"nova"] ? 1 : 0);
+    return [NSString stringWithFormat:@"下载离线模型…（已安装 %lu/2）",(unsigned long)count];
+}
+
 @interface RWModelMenuAction : NSObject
+@property(weak) NSAlert *settings;
 @end
 @implementation RWModelMenuAction
+- (void)download:(NSButton *)sender {
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    NSAlert *panel=[NSAlert new];
+    panel.messageText=@"离线模型";
+    panel.informativeText=@"万象负责中文组词，Nova 根据上文排序。下载并启用后将切换到本地模式，下一次输入时生效。";
+    NSView *view=[[NSView alloc] initWithFrame:NSMakeRect(0,0,326,72)];
+    NSButton *wanxiang=[NSButton checkboxWithTitle:[RWModelStore title:@"万象" key:@"wanxiang"] target:nil action:NULL];
+    NSButton *nova=[NSButton checkboxWithTitle:[RWModelStore title:@"Nova GPT-2" key:@"nova"] target:nil action:NULL];
+    if ([RWModelStore installed:@"wanxiang"]) wanxiang.title=@"万象（已安装）";
+    if ([RWModelStore installed:@"nova"]) nova.title=@"Nova GPT-2（已安装）";
+    wanxiang.frame=NSMakeRect(0,38,320,26); nova.frame=NSMakeRect(0,6,320,26);
+    wanxiang.state=nova.state=NSControlStateValueOn;
+    [view addSubview:wanxiang]; [view addSubview:nova]; panel.accessoryView=view;
+    [panel addButtonWithTitle:@"下载并启用"]; [panel addButtonWithTitle:@"取消"];
+    NSMutableArray *keys=[NSMutableArray array];
+    while (!keys.count) {
+        if ([panel runModal]!=NSAlertFirstButtonReturn) return;
+        if (wanxiang.state==NSControlStateValueOn) [keys addObject:@"wanxiang"];
+        if (nova.state==NSControlStateValueOn) [keys addObject:@"nova"];
+        if (!keys.count) panel.informativeText=@"请至少选择一个模型。";
+    }
+    BOOL success=RWUseOfflineModels(d,keys,^BOOL(NSString *key){
+        return [RWModelStore prepareWithProgress:key];
+    });
+    sender.title=packTitle();
+    if (success) {
+        self.settings.informativeText=[NSString stringWithFormat:@"当前模型  %@\n组词时，⌃⌥G 转整句，⌃⌥T 中英互译，Tab 采纳。",RWModelStatus(d)];
+        NSAlert *done=[NSAlert new]; done.messageText=@"离线模型已就绪";
+        done.informativeText=[NSString stringWithFormat:@"当前模式为%@。无需重启输入法。",RWModelStatus(d)];
+        [done addButtonWithTitle:@"完成"]; [done runModal];
+    }
+}
+
 + (void)editExpansions:(id)sender {
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     NSDictionary *existing=[defaults dictionaryForKey:@"englishExpansions"];
@@ -95,7 +152,9 @@ NSString *RWModelStatus(NSUserDefaults *defaults) {
         case RWJevOff: break;
     }
     if ([defaults boolForKey:@"novaEnabled"])
-        return [RWModelStore installed:@"nova"] ? @"本机 · Nova GPT-2" : @"Nova 待下载 · 词库";
+        return [RWModelStore installed:@"nova"] ?
+            ([RWModelStore installed:@"wanxiang"] ? @"本机 · 万象 + Nova" : @"本机 · Nova GPT-2") :
+            ([RWModelStore installed:@"wanxiang"] ? @"Nova 待下载 · 万象" : @"Nova 待下载 · 词库");
     if ([defaults boolForKey:@"appleModelEnabled"]) return @"本机 · Apple 端侧模型";
     if ([defaults boolForKey:@"pg200Enabled"]) return @"本机 · Suzu PG200";
     if ([defaults stringForKey:@"ollamaModel"].length) return @"本地 LLM";
@@ -113,18 +172,22 @@ void RWShowPreferences(void) {
     NSAlert *alert=[NSAlert new]; alert.messageText=@"鲸输入法设置";
     alert.icon=[NSBundle.mainBundle imageForResource:@"RimeWhale"];
     alert.informativeText=[NSString stringWithFormat:@"当前模型  %@\n组词时，⌃⌥G 转整句，⌃⌥T 中英互译，Tab 采纳。",RWModelStatus(d)];
-    NSView *view=[[NSView alloc] initWithFrame:NSMakeRect(0,0,340,398)];
+    NSView *view=[[NSView alloc] initWithFrame:NSMakeRect(0,0,340,432)];
     alert.accessoryView=view;
     NSTextField *version=[NSTextField labelWithString:[NSString stringWithFormat:@"版本 %@（%@）",
         NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"],NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"]]];
-    version.frame=NSMakeRect(0,367,154,22);
+    version.frame=NSMakeRect(0,401,154,22);
     [view addSubview:version];
     NSButton *source=[NSButton buttonWithTitle:@"更新源…" target:RWUpdates.class action:@selector(configure:)];
-    source.frame=NSMakeRect(152,363,82,28);
+    source.frame=NSMakeRect(152,397,82,28);
     [view addSubview:source];
     NSButton *check=[NSButton buttonWithTitle:@"检查更新" target:RWUpdates.class action:@selector(check:)];
-    check.frame=NSMakeRect(235,363,99,28);
+    check.frame=NSMakeRect(235,397,99,28);
     [view addSubview:check];
+    __attribute__((objc_precise_lifetime)) RWModelMenuAction *downloads=[RWModelMenuAction new];
+    downloads.settings=alert;
+    NSButton *packs=[NSButton buttonWithTitle:packTitle() target:downloads action:@selector(download:)];
+    packs.frame=NSMakeRect(0,361,334,28); [view addSubview:packs];
     NSPopUpButton *models=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,325,180,28) pullsDown:YES];
     [models addItemWithTitle:@"配置模型"];
     for (NSArray *option in @[@[@"本地模型…",@"--configure-local"],@[@"TypeSafe 直连…",@"--configure-typesafe"],@[@"Vercel AI Gateway…",@"--configure-vercel"]]) {

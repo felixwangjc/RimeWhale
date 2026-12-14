@@ -33,6 +33,12 @@ verify "$app" || { echo "应用标识或签名校验失败。"; exit 1; }
 if [[ -e "$target" ]]; then
     verify "$target" || { echo "同名位置已有其他文件或签名不完整，安装已停止。"; exit 1; }
 fi
+# Also import when the same binary is already installed from the small DMG.
+if [[ "${1:-}" == "--from-archive" && -d "$PWD/OfflineModels" ]]; then
+    "$app/Contents/MacOS/RimeWhale" --install-models "$PWD/OfflineModels" || {
+        echo "离线模型安装失败，请检查磁盘空间或重新下载完整版。"; exit 1;
+    }
+fi
 signature() { codesign -dvvv "$1" 2>&1 | awk -F= '/^CDHash=/ {print $2}'; }
 executable="$target/Contents/MacOS/RimeWhale"
 previous_pids=""

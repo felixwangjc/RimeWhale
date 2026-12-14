@@ -8,6 +8,7 @@
 #import "Reranker.h"
 #import "AppleModel.h"
 #import "Offline.h"
+#import "ModelStore.h"
 #import "PG200.h"
 #import "Jev.h"
 #import <sqlite3.h>
@@ -733,6 +734,52 @@ int RWModelTest(NSString *model) {
     }
     [ranker close];
     return passed ? 0 : 1;
+}
+
+// A single input session starts with a stale Nova preference and an empty cache.
+// Exercise the same settings transaction before the next composition.
+int RWOfflineSwitchTest(NSString *data, NSString *mode, NSString *legacy) {
+    CHECK(NSProcessInfo.processInfo.environment[@"RIMEWHALE_MODEL_DIR"].length);
+    CHECK(![RWModelStore installed:@"nova"] && ![RWModelStore installed:@"wanxiang"]);
+    NSString *dir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    CHECK([RWEngine startWithData:data user:dir]);
+    NSString *suite=[@"test.rimewhale.packs." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [d setBool:YES forKey:@"novaEnabled"]; [d setBool:YES forKey:@"novaOnly"];
+    [d setBool:YES forKey:@"pg200AutoFirst"]; [d setBool:NO forKey:RWJevEnabled];
+    RWTestHost *host=[RWTestHost new];
+    RWSession *s=[[RWSession alloc] initWithClient:(id)host learning:nil panel:nil defaults:d];
+    CHECK([RWModelStatus(d) containsString:@"词库"]);
+    type(s,host,@"zidong"); CHECK(press(s,host,@" ",49,0) && [host.document isEqual:@"自动"]);
+    [s leave]; [host.document setString:@""]; host.selectedRange=NSMakeRange(0,0);
+    [d setBool:YES forKey:@"dictionaryOnly"]; [d setBool:NO forKey:@"novaEnabled"]; RWNotifySettings(d);
+    NSArray *keys=[mode isEqual:@"both"] ? @[@"wanxiang",@"nova"] : @[mode];
+    BOOL cancelled=RWUseOfflineModels(d,keys,^BOOL(NSString *key){ return NO; });
+    CHECK(!cancelled && [d boolForKey:@"dictionaryOnly"]);
+    BOOL ok=RWUseOfflineModels(d,keys,^BOOL(NSString *key){
+        return legacy ? [RWModelStore migrateFrom:legacy]==0 : [RWModelStore fetch:key]==0;
+    });
+    CHECK(ok);
+    BOOL nova=[keys containsObject:@"nova"], grammar=[keys containsObject:@"wanxiang"];
+    CHECK(nova==[RWNovaGPT2 installed] && grammar==([RWOffline installedModel]!=nil));
+    CHECK(![d boolForKey:@"dictionaryOnly"] && [d boolForKey:@"novaEnabled"]==nova);
+    type(s,host,@"qiche"); CHECK(choose(s,host,@"汽车"));
+    CHECK(grammar==[NSFileManager.defaultManager fileExistsAtPath:[dir stringByAppendingPathComponent:@"wanxiang-lts-zh-hans.gram"]]);
+    type(s,host,@"youxiang");
+    if (nova) {
+        NSDate *limit=[NSDate dateWithTimeIntervalSinceNow:5];
+        while (!s.novaFinished && limit.timeIntervalSinceNow>0)
+            [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        CHECK(s.novaFinished && !s.novaUnavailable && [s.choices.firstObject.text isEqual:@"油箱"]);
+        CHECK(press(s,host,@" ",49,0));
+    } else {
+        CHECK([s.suggestedWord isEqual:@"油箱"] && press(s,host,@"\t",48,0));
+    }
+    CHECK([host.document isEqual:@"汽车油箱"]);
+    [s leave]; [d removePersistentDomainForName:suite];
+    [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
+    printf("PASS: empty cache fallback, cancel, live switch to %s, context and commit.\n",mode.UTF8String);
+    return 0;
 }
 
 int RWModelSessionTest(NSString *dataDir,NSString *model) {
