@@ -1,3 +1,4 @@
+#import "ModelStore.h"
 #import "Session.h"
 #import "English.h"
 #import "Jev.h"
@@ -82,15 +83,18 @@ static void configureLocalModel(void (^finished)(void)) {
             : @"如需使用 PG200，可点「安装 PG200…」下载本地模型。";
         NSPopUpButton *choices=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,0,340,28) pullsDown:NO];
         choices.autoenablesItems=NO;
-        [choices addItemWithTitle:@"离线 · 万象"];
+        [choices addItemWithTitle:[RWModelStore title:@"离线 · 万象" key:@"wanxiang"]];
         [choices addItemWithTitle:installed ? @"本机 · Suzu PG200" : @"本机 · Suzu PG200（待安装）"];
         [choices itemAtIndex:1].enabled=installed;
         NSString *appleIssue=RWAppleAvailabilityIssue();
         [choices addItemWithTitle:appleIssue ? [@"Apple 端侧模型 · " stringByAppendingString:appleIssue] : @"本机 · Apple 端侧模型"];
         [choices itemAtIndex:2].enabled=appleIssue==nil;
-        [choices addItemWithTitle:installed ? @"本机 · Nova GPT-2 + PG200" : @"本机 · Nova GPT-2"];
-        [choices itemAtIndex:3].enabled=[RWNovaGPT2 installed];
-        if (installed) [choices addItemWithTitle:@"本机 · 仅 Nova GPT-2"];
+        NSString *nova=installed ? @"本机 · Nova GPT-2 + PG200" : @"本机 · Nova GPT-2";
+        [choices addItemWithTitle:[RWModelStore title:nova key:@"nova"]];
+        if (installed) [choices addItemWithTitle:[RWModelStore title:@"本机 · 仅 Nova GPT-2" key:@"nova"]];
+        NSInteger dictionaryIndex=choices.numberOfItems;
+        [choices addItemWithTitle:@"离线 · 仅词库"];
+        alert.informativeText=[alert.informativeText stringByAppendingString:@"\n首次切换到万象或 Nova 时下载模型，升级后可继续使用。"];
         for (NSString *name in models) {
             [choices addItemWithTitle:[@"Ollama · " stringByAppendingString:name]];
             choices.lastItem.representedObject=name;
@@ -100,6 +104,7 @@ static void configureLocalModel(void (^finished)(void)) {
         else if ([defaults boolForKey:@"appleModelEnabled"] && !appleIssue) [choices selectItemAtIndex:2];
         else if ([defaults boolForKey:@"novaEnabled"]) [choices selectItemAtIndex:installed && [defaults boolForKey:@"novaOnly"] ? 4 : 3];
         else if (saved.length && [models containsObject:saved]) [choices selectItemWithTitle:[@"Ollama · " stringByAppendingString:saved]];
+        else if ([defaults boolForKey:@"dictionaryOnly"] || ![RWModelStore installed:@"wanxiang"]) [choices selectItemAtIndex:dictionaryIndex];
         alert.accessoryView=choices;
         [alert addButtonWithTitle:@"切换"]; [alert addButtonWithTitle:@"取消"];
         [NSApp activateIgnoringOtherApps:YES];
@@ -110,12 +115,16 @@ static void configureLocalModel(void (^finished)(void)) {
             if (setup) [NSWorkspace.sharedWorkspace openURL:setup];
         }
         if (choice==NSAlertFirstButtonReturn) {
+            BOOL solo=installed && choices.indexOfSelectedItem==4;
+            BOOL useNova=solo || choices.indexOfSelectedItem==3;
+            NSString *key=useNova ? @"nova" : choices.indexOfSelectedItem==0 ? @"wanxiang" : nil;
+            if (key && ![RWModelStore prepareWithProgress:key]) { finished(); return; }
+            [defaults setBool:choices.indexOfSelectedItem==dictionaryIndex forKey:@"dictionaryOnly"];
             NSString *model=choices.selectedItem.representedObject ?: @"";
             [defaults setBool:choices.indexOfSelectedItem==1 forKey:@"pg200Enabled"];
             [defaults setBool:choices.indexOfSelectedItem==2 forKey:@"appleModelEnabled"];
-            BOOL solo=installed && choices.indexOfSelectedItem==4;
             [defaults setBool:solo forKey:@"novaOnly"];
-            [defaults setBool:solo || choices.indexOfSelectedItem==3 forKey:@"novaEnabled"];
+            [defaults setBool:useNova forKey:@"novaEnabled"];
             [defaults setObject:model forKey:@"ollamaModel"];
             RWSetJevProvider(defaults,RWJevOff);
         }
@@ -220,6 +229,8 @@ int RWBenchmarkContext(NSString *route);
 int main(int argc, const char **argv) {
     @autoreleasepool {
         NSString *data=[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"Rime"];
+        if (argc==3 && !strcmp(argv[1],"--migrate-models")) return [RWModelStore migrateFrom:@(argv[2])];
+        if (argc==3 && !strcmp(argv[1],"--fetch-model")) return [RWModelStore fetch:@(argv[2])];
         if (argc==3 && !strcmp(argv[1],"--benchmark-context")) return RWBenchmarkContext(@(argv[2]));
         if (argc==3 && !strcmp(argv[1],"--test-generation")) return RWGenerationBenchmark(data,@(argv[2]));
         BOOL preferences=argc==2 && !strcmp(argv[1],"--settings");

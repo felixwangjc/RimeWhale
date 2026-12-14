@@ -11,6 +11,7 @@
 
 @interface RWEngine : NSObject
 + (BOOL)startWithData:(NSString *)shared user:(NSString *)user;
+- (instancetype)initWithDictionaryOnly:(BOOL)dictionaryOnly;
 - (BOOL)key:(int)key;
 - (void)clear;
 - (void)setTraditional:(BOOL)value;

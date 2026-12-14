@@ -1,3 +1,4 @@
+#import "ModelStore.h"
 #import "Preferences.h"
 #import "Jev.h"
 #import "Shortcuts.h"
@@ -93,10 +94,12 @@ NSString *RWModelStatus(NSUserDefaults *defaults) {
         case RWJevVercel: return [defaults boolForKey:@"jevWithPG200"] ? @"Vercel Jev + 本机 PG200" : @"云端 · Vercel Jev";
         case RWJevOff: break;
     }
-    if ([defaults boolForKey:@"novaEnabled"]) return @"本机 · Nova GPT-2";
+    if ([defaults boolForKey:@"novaEnabled"])
+        return [RWModelStore installed:@"nova"] ? @"本机 · Nova GPT-2" : @"Nova 待下载 · 词库";
     if ([defaults boolForKey:@"appleModelEnabled"]) return @"本机 · Apple 端侧模型";
     if ([defaults boolForKey:@"pg200Enabled"]) return @"本机 · Suzu PG200";
-    return [defaults stringForKey:@"ollamaModel"].length ? @"本地 LLM" : @"离线 · 万象";
+    if ([defaults stringForKey:@"ollamaModel"].length) return @"本地 LLM";
+    return ![defaults boolForKey:@"dictionaryOnly"] && [RWModelStore installed:@"wanxiang"] ? @"离线 · 万象" : @"离线 · 仅词库";
 }
 
 static NSPopUpButton *popup(NSView *parent, NSString *title, NSArray *items, NSInteger selected, CGFloat y) {

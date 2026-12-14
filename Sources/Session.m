@@ -44,6 +44,7 @@ static BOOL englishText(RWCandidate *item) {
 @implementation RWSession {
     id<IMKTextInput> _client;
     RWEngine *_engine, *_probeEngine;
+    BOOL _reloadEngine, _dictionaryOnly;
     NSRect _lastCaret;
     RWModifierTracker *_modifierTracker;
     NSUInteger _lettersAfterCaret;
@@ -78,7 +79,8 @@ static BOOL englishText(RWCandidate *item) {
 - (instancetype)initWithClient:(id<IMKTextInput>)client learning:(RWLearning *)learning panel:(RWPanel *)panel defaults:(NSUserDefaults *)defaults jev:(RWJev *)jev {
     if (!(self=[super init])) return nil;
     _modifierTracker=[RWModifierTracker new];
-    _engine=[RWEngine new];
+    _dictionaryOnly=[defaults boolForKey:@"dictionaryOnly"];
+    _engine=[[RWEngine alloc] initWithDictionaryOnly:_dictionaryOnly];
     if (!_engine) return nil;
     _pendingWords=[NSMutableArray array]; _newlySavedWords=[NSMutableArray array];
     _history=[NSMutableArray array]; _defaults=defaults; _client=client; _learning=learning; _panel=panel; _pg200=[RWPG200 new]; _nova=[RWNovaGPT2 new]; _model=[RWReranker new]; _jev=jev;
@@ -129,6 +131,7 @@ static BOOL englishText(RWCandidate *item) {
     RWNotifySettings(_defaults);
 }
 - (void)settingsChanged:(NSNotification *)notification {
+    _reloadEngine=YES;
     _privateMode=[_defaults boolForKey:@"privateMode"];
     _localPairWithPG=([_defaults boolForKey:@"appleModelEnabled"] || ([_defaults boolForKey:@"novaEnabled"] && ![_defaults boolForKey:@"novaOnly"])) && [RWPG200 installed];
     [self modelChanged];
@@ -153,7 +156,7 @@ static BOOL englishText(RWCandidate *item) {
 - (NSArray<RWCandidate *> *)fuzzyChoicesExcluding:(NSArray<RWCandidate *> *)exact {
     NSArray *variants=RWFuzzySpellings(_typed);
     if (!variants.count) return @[];
-    if (!_probeEngine) _probeEngine=[RWEngine new];
+    if (!_probeEngine) _probeEngine=[[RWEngine alloc] initWithDictionaryOnly:_dictionaryOnly];
     [_probeEngine setTraditional:_traditional];
     NSMutableSet *seen=[NSMutableSet setWithArray:[exact valueForKey:@"text"]];
     NSMutableArray *matches=[NSMutableArray array];
@@ -181,7 +184,7 @@ static BOOL englishText(RWCandidate *item) {
     if (_partial || first.habitual || first.english) return NO;
     if (candidate.english || candidate.fuzzy || candidate.disfavored) return NO;
     if (candidate.index<0) return YES; // A directly committed correction alias or full literal.
-    if (!_probeEngine) _probeEngine=[RWEngine new];
+    if (!_probeEngine) _probeEngine=[[RWEngine alloc] initWithDictionaryOnly:_dictionaryOnly];
     [_probeEngine clear];
     [_probeEngine setTraditional:_traditional];
     for (NSUInteger i=0;i<_typed.length;i++) [_probeEngine key:tolower((int)[_typed characterAtIndex:i])];
@@ -263,7 +266,7 @@ static BOOL englishText(RWCandidate *item) {
 }
 - (NSString *)convertPinyinPart:(NSString *)part {
     if (!part.length) return @"";
-    if (!_probeEngine) _probeEngine=[RWEngine new];
+    if (!_probeEngine) _probeEngine=[[RWEngine alloc] initWithDictionaryOnly:_dictionaryOnly];
     [_probeEngine clear]; [_probeEngine setTraditional:_traditional];
     for (NSUInteger i=0;i<part.length;i++) [_probeEngine key:[part characterAtIndex:i]];
     NSString *word=[_probeEngine select:0];
@@ -388,7 +391,7 @@ static BOOL englishText(RWCandidate *item) {
         if ((!native || apple) && provider==RWJevOff && model.length && standard.count) {
             NSString *context=apple ? localContext : _context;
             if (apple && !native) {
-                RWOffline *offline=[RWOffline bundledModel];
+                RWOffline *offline=[RWOffline installedModel];
                 if (offline) [self applyIndex:[offline suggestion:standard context:context traditional:_traditional] baseline:base alternative:NO mayLead:NO];
             }
             [_model request:standard code:_typed context:context model:model completion:^(NSInteger n){
@@ -397,8 +400,8 @@ static BOOL englishText(RWCandidate *item) {
                 s->_appleFinished=apple; s->_appleFallback=apple && s->_model.rankUnavailable;
                 [s applyIndex:n baseline:base alternative:apple mayLead:NO]; [s display];
             }];
-        } else if (!_novaMode && !native && provider==RWJevOff && !model.length && localContext.length) {
-            RWOffline *offline=[RWOffline bundledModel];
+        } else if (![_defaults boolForKey:@"dictionaryOnly"] && !_novaMode && !native && provider==RWJevOff && !model.length && localContext.length) {
+            RWOffline *offline=[RWOffline installedModel];
             if (offline) [self applyIndex:[offline suggestion:standard context:localContext traditional:_traditional] baseline:base alternative:NO mayLead:NO];
         }
     }
@@ -423,7 +426,7 @@ static BOOL englishText(RWCandidate *item) {
 - (NSString *)sentenceDraft {
     NSString *first=_choices.firstObject.text;
     if (RWValidatedGeneration(first,RWSentence,_typed,_traditional)) return first;
-    if (!_probeEngine) _probeEngine=[RWEngine new];
+    if (!_probeEngine) _probeEngine=[[RWEngine alloc] initWithDictionaryOnly:_dictionaryOnly];
     [_probeEngine clear]; [_probeEngine setTraditional:_traditional];
     for (NSUInteger i=0;i<_typed.length;i++) [_probeEngine key:[_typed characterAtIndex:i]];
     NSString *whole=nil;
@@ -601,6 +604,15 @@ static BOOL englishText(RWCandidate *item) {
     if (_typed.length) [self commitText:preview english:NO selection:RWRaw];
 }
 - (void)beginWord {
+    if (_reloadEngine) {
+        // Apply a newly downloaded grammar only between compositions.
+        BOOL dictionaryOnly=[_defaults boolForKey:@"dictionaryOnly"];
+        RWEngine *engine=[[RWEngine alloc] initWithDictionaryOnly:dictionaryOnly];
+        if (engine) {
+            _engine=engine; _probeEngine=nil; _reloadEngine=NO; _dictionaryOnly=dictionaryOnly;
+            [_engine setTraditional:_traditional];
+        }
+    }
     [self updateCaret];
     [self verifyRetainedWords];
     NSRange caret=[_client selectedRange];

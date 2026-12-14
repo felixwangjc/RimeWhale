@@ -1,6 +1,6 @@
 # 鲸输入法 RimeWhale
 
-RimeWhale 是为 macOS 开发的中英文输入法。本地词典提供即时候选，个人词频负责调整排序。安装包内置万象离线语境建议，可以直接按 Tab 采用。也可以从菜单选择进程内 Suzu PG200、Apple 端侧模型、本机 Ollama 或 TypeSafe Jev 云端。
+RimeWhale 是为 macOS 开发的中英文输入法。本地词典提供即时候选，个人词频负责调整排序。按需下载万象后，可以按 Tab 采用离线语境建议。也可以从菜单选择进程内 Suzu PG200、Apple 端侧模型、本机 Ollama 或 TypeSafe Jev 云端。
 
 ## 安装与试打
 
@@ -60,7 +60,9 @@ RimeWhale 是为 macOS 开发的中英文输入法。本地词典提供即时候
 
 ## 本地模型建议
 
-0.6.3 随包提供 Nova v1 本地 GPT-2。打开「设置… → 配置模型 → 本地模型…」，选择「本机 · Nova GPT-2」。装有 PG200 时可选「Nova GPT-2 + PG200」或「仅 Nova GPT-2」。模型在本机后台给光标前的文字与前 16 个候选组成的续句打分。高置信度且能完整上屏的建议可升首选，联合模式优先采用 PG200 已通过门槛的首选。设置中的「PG200 或 Nova 优势明显时自动升为首选」可控制自动提升。个人常选词、英文和模糊候选沿用原有保护。选择其他模式时无需调用 Nova。
+从 0.7.6 起，首次安装可直接使用「离线 · 仅词库」。万象（366 MiB）和 Nova（106 MiB）不随 DMG 分发。在「设置… → 配置模型 → 本地模型…」选中需要的模型并点「切换」后，才会从 `https://whale.nextg.ai/whale-v1/` 下载。下载失败或取消会保留原设置。文件通过大小和 SHA-256 校验后保存在 `~/Library/Application Support/RimeWhale/Models/<SHA-256>/`。升级时会自动迁移旧版内置的同一份模型，后续版本只要校验值相同即可复用。安装万象后，除「仅词库」外的模式还可沿用原来的万象组词能力。
+
+Nova v1 是本地 GPT-2。打开「设置… → 配置模型 → 本地模型…」，选择「本机 · Nova GPT-2」。装有 PG200 时可选「Nova GPT-2 + PG200」或「仅 Nova GPT-2」。模型在本机后台给光标前的文字与前 16 个候选组成的续句打分。高置信度且能完整上屏的建议可升首选，联合模式优先采用 PG200 已通过门槛的首选。设置中的「PG200 或 Nova 优势明显时自动升为首选」可控制自动提升。个人常选词、英文和模糊候选沿用原有保护。选择其他模式时无需调用 Nova。
 
 0.6.0 可在「设置… → 配置模型 → 本地模型…」选择「本机 · Apple 端侧模型」。它使用 macOS 26 及以上系统的 Apple Foundation Models，需要设备支持并已启用 Apple Intelligence。系统模型尚在下载时，本地模型列表会显示原因。安装了 PG200 时，两者并行工作。PG200 先返回，按原规则决定首选，Apple 在给定候选中补充另一种可能。两者建议相同时只显示一次。
 
@@ -68,7 +70,7 @@ RimeWhale 是为 macOS 开发的中英文输入法。本地词典提供即时候
 
 **Control + Option + T** 翻译当前高亮候选。先用上下方向键选择中文词或英文原文，再按快捷键。译文出现在原有候选窗中，Tab 采纳。整句和翻译使用选定的本机生成模型。选中 Ollama 时优先使用该模型，模型无法完成时尝试 Apple。使用 Jev 时也可调用这两个快捷键，整句和翻译仅走本机。继续输入、移动候选或离开输入框会取消过期建议。
 
-0.2.0 默认使用随包的万象语法模型，在本机对已确认上文的末尾与前 16 个候选的字词搭配打分。安装后即可离线使用。举例来说，打完「汽车」再输入 `youxiang`，空格保持首选「邮箱」，Tab 可采纳「油箱」。暂停学习和模型建议也会关闭此功能。
+万象语法模型在本机对已确认上文的末尾与前 16 个候选的字词搭配打分。安装后即可离线使用。举例来说，打完「汽车」再输入 `youxiang`，空格保持首选「邮箱」，Tab 可采纳「油箱」。暂停学习和模型建议也会关闭此功能。
 
 0.5.0 增加「本机 · Suzu PG200」。首次使用时从「本地模型…」点「安装 PG200…」，从官方模型仓库安装并校验约 53 MB 的权重和配套词表，再从输入法菜单「本地模型…」选择 PG200。模型安装到当前用户的应用支持目录，可供后续版本复用。
 
@@ -84,7 +86,7 @@ PG200 在输入法进程的后台队列运行。词库先显示候选，全拼�
 
 一次输入会话中，如果通道、上文、拼码、完整候选顺序都相同，可以在 30 秒内复用 Jev 的有效回答。缓存只在内存中保留最多 32 个结果，离开会话即清空。
 
-0.3.0 新增 Vercel AI Gateway 通道。全新安装默认使用随包离线建议，已启用 TypeSafe 直连的用户升级后继续使用直连。
+0.3.0 新增 Vercel AI Gateway 通道。全新安装默认使用离线词库，已启用 TypeSafe 直连的用户升级后继续使用直连。
 
 1. 在 Vercel 的 AI Gateway 中创建 API Key。[Vercel 密钥说明](https://vercel.com/docs/ai-gateway/authentication-and-byok)
 2. 在 macOS 菜单栏选中鲸输入法，打开「云端 Jev · Vercel AI Gateway…」，粘贴密钥，点「保存并启用」。菜单里的勾选表示当前通道。Vercel 会将请求转给 `typesafe-ai/jev`，费用计入 Vercel 账户。[Vercel 的 TypeSafe 接口](https://vercel.com/docs/ai-gateway/sdks-and-apis/typesafe)
@@ -123,7 +125,7 @@ PG200 在输入法进程的后台队列运行。词库先显示候选，全拼�
 
 带有 FoundationModels 的 macOS 26 或以上 SDK 会额外编译端侧模型组件。旧 SDK 构建仍提供原有输入法和 Ollama。
 
-首次源码构建需要 CMake，并会下载和校验固定版本 b11632 的 llama.cpp。已有 CMake 可通过环境变量 `CMAKE` 指定。另需 macOS、Xcode Command Line Tools、Python 3、Squirrel，以及已经部署的雾凇拼音。本版本默认取 `/Library/Input Methods/Squirrel.app` 和 `~/Library/Rime`，可用 `SQUIRREL_APP`、`RIME_DATA` 指定其他路径。构建使用编译后的词典、拼音索引、OpenCC 和可选的万象语法模型。生成的应用自带这些运行资源，并有自己的学习库。
+首次源码构建需要 CMake，并会下载和校验固定版本 b11632 的 llama.cpp。已有 CMake 可通过环境变量 `CMAKE` 指定。另需 macOS、Xcode Command Line Tools、Python 3、Squirrel，以及已经部署的雾凇拼音。本版本默认取 `/Library/Input Methods/Squirrel.app` 和 `~/Library/Rime`，可用 `SQUIRREL_APP`、`RIME_DATA` 指定其他路径。应用内置编译后的词典、拼音索引和 OpenCC，并有自己的学习库。构建不会下载万象或 Nova。`Resources/Models.json` 指定模型地址、大小、校验值和来源。维护者可运行 `python3 scripts/export-models.py` 从本地已验证的文件生成 `build/r2-models/` 供上传。
 
 ```bash
 ./scripts/build.sh

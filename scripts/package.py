@@ -14,8 +14,8 @@ version = plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleSh
 if version != plistlib.loads((root / "Resources/Info.plist").read_bytes())["CFBundleShortVersionString"]:
     raise SystemExit("Build the current version before packaging")
 for path in app.rglob("*"):
-    if path.suffix.lower() in {".dmg", ".pkg", ".zip"} or path.name in {"Backups", "RimeWhale.app"}:
-        raise SystemExit(f"Unexpected nested installer or backup: {path}")
+    if path.suffix.lower() in {".dmg", ".pkg", ".zip", ".gram", ".gguf"} or path.name in {"Backups", "RimeWhale.app"}:
+        raise SystemExit(f"Unexpected nested installer, model or backup: {path}")
 arch = subprocess.check_output(["lipo", "-archs", app / "Contents/MacOS/RimeWhale"], text=True).strip().replace(" ", "-")
 release = root / "build/release"
 release.mkdir(parents=True, exist_ok=True)

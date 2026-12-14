@@ -1,3 +1,4 @@
+#import "ModelStore.h"
 #import "PG200.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <math.h>
@@ -63,7 +64,7 @@ static NSDictionary *pgVocabulary(NSURL *file) {
 - (instancetype)initWithNova:(BOOL)nova {
     if (!(self=[super init])) return nil;
     _nova=nova;
-    NSURL *file=nova ? [NSBundle.mainBundle URLForResource:@"nova-v1" withExtension:@"gguf"] : modelFile(@"pg200.gguf");
+    NSURL *file=nova ? [RWModelStore installed:@"nova"] : modelFile(@"pg200.gguf");
     if (!file) return nil;
     if (!nova && !(_vocab=pgVocabulary(file))) return nil;
     static dispatch_once_t once;
@@ -222,5 +223,5 @@ static double logPartition(const float *logits,int n) {
 @end
 
 @implementation RWNovaGPT2
-+ (BOOL)installed { return [NSBundle.mainBundle URLForResource:@"nova-v1" withExtension:@"gguf"]!=nil; }
++ (BOOL)installed { return [RWModelStore installed:@"nova"]!=nil; }
 @end

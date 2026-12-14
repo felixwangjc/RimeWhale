@@ -32,17 +32,13 @@ cp Resources/RimeWhale.icns "$res/"
 cp "$squirrel/Frameworks/librime.1.dylib" "$squirrel/Frameworks/rime-plugins/librime-octagram.dylib" "$fw/"
 cp "$ice/build/rime_ice.table.bin" "$ice/build/rime_ice.prism.bin" Resources/{default.yaml,whale.schema.yaml} "$res/Rime/build/"
 cp -R "$squirrel/SharedSupport/opencc" "$res/Rime/"
-gram="$ice/wanxiang-lts-zh-hans.gram"
-if [[ -f "$gram" ]]; then
-    cp "$gram" "$res/Rime/"
-else
-    [[ ! -f "$res/Rime/wanxiang-lts-zh-hans.gram" ]] || unlink "$res/Rime/wanxiang-lts-zh-hans.gram"
-    sed -i '' '/^grammar:/,$d' "$res/Rime/build/whale.schema.yaml"
-fi
+cp Resources/Models.json "$res/"
+cp scripts/nova-lm-only.cpp scripts/build-nova.sh "$res/Licenses/"
+sed 's/^  schema_id: whale$/  schema_id: whale_wanxiang/' Resources/whale.schema.yaml > "$res/Rime/build/whale_wanxiang.schema.yaml"
+sed '/^grammar:/,$d' Resources/whale.schema.yaml > "$res/Rime/build/whale.schema.yaml"
 awk -F '\t' '$1 !~ /^#/ && $2 ~ /^[a-z]+$/ {print $2}' "$ice/cn_dicts/8105.dict.yaml" | LC_ALL=C sort -u > "$res/syllables.txt"
 python3 scripts/bundle.py "$bundle"
 ./scripts/build-native.sh
-./scripts/build-nova.sh "$res"
 native="$PWD/build/native-b11632"
 obj="$native/obj"
 mkdir -p build/module-cache

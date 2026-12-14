@@ -48,6 +48,9 @@ if [[ ! -d "$target" ]] || [[ "$(signature "$app")" != "$(signature "$target")" 
     }')
     if [[ "$app" != "$stage/RimeWhale.app" ]]; then ditto "$app" "$stage/RimeWhale.app"; fi
     verify "$stage/RimeWhale.app"
+    if [[ -d "$target" && -f "$stage/RimeWhale.app/Contents/Resources/Models.json" ]]; then
+        "$stage/RimeWhale.app/Contents/MacOS/RimeWhale" --migrate-models "$target/Contents/Resources"
+    fi
     backup=""
     if [[ -d "$target" ]]; then
         backups="$HOME/Library/Application Support/RimeWhale/Backups"

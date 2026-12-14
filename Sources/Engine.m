@@ -1,3 +1,4 @@
+#import "ModelStore.h"
 #import "Engine.h"
 #import <dlfcn.h>
 
@@ -11,12 +12,29 @@
 @end
 
 static RimeApi *api;
+static NSString *rimeUser;
+
+// Octagram resolves its language relative to the Rime user directory.
+// Keep the signed bundle read-only and share the same file with RWOffline.
+static BOOL linkGrammar(void) {
+    NSURL *file=[RWModelStore installed:@"wanxiang"];
+    if (!file || !rimeUser) return NO;
+    NSString *link=[rimeUser stringByAppendingPathComponent:file.lastPathComponent];
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSString *old=[fm destinationOfSymbolicLinkAtPath:link error:nil];
+    if ([old isEqual:file.path]) return YES;
+    if (old && [old.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent
+            isEqual:file.path.stringByDeletingLastPathComponent.stringByDeletingLastPathComponent])
+        [fm removeItemAtPath:link error:nil];
+    return [fm createSymbolicLinkAtPath:link withDestinationPath:file.path error:nil];
+}
 @implementation RWEngine {
     RimeSessionId _session;
 }
 + (BOOL)startWithData:(NSString *)shared user:(NSString *)user {
     [[NSFileManager defaultManager] createDirectoryAtPath:user withIntermediateDirectories:YES
         attributes:@{NSFilePosixPermissions:@0700} error:nil];
+    rimeUser=[user copy];
     NSString *plugin = [NSBundle.mainBundle.privateFrameworksPath stringByAppendingPathComponent:@"librime-octagram.dylib"];
     if (!dlopen(plugin.fileSystemRepresentation, RTLD_NOW | RTLD_GLOBAL)) return NO;
     api = rime_get_api();
@@ -34,8 +52,13 @@ static RimeApi *api;
     return YES;
 }
 - (instancetype)init {
+    return [self initWithDictionaryOnly:[NSUserDefaults.standardUserDefaults boolForKey:@"dictionaryOnly"]];
+}
+- (instancetype)initWithDictionaryOnly:(BOOL)dictionaryOnly {
     if ((self = [super init])) {
-        if (!api || !(_session = api->create_session()) || !api->select_schema(_session, "whale")) return nil;
+        if (!api || !(_session = api->create_session())) return nil;
+        BOOL useGrammar=!dictionaryOnly && linkGrammar();
+        if (!(useGrammar && api->select_schema(_session,"whale_wanxiang")) && !api->select_schema(_session,"whale")) return nil;
     }
     return self;
 }

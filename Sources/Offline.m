@@ -1,3 +1,4 @@
+#import "ModelStore.h"
 #import "Offline.h"
 #import "Reranker.h"
 #import <math.h>
@@ -7,13 +8,12 @@
     const uint32_t *_units;
     NSUInteger _count;
 }
-+ (instancetype)bundledModel {
++ (instancetype)installedModel {
     static RWOffline *model;
-    static dispatch_once_t once;
-    dispatch_once(&once,^{
-        NSURL *url=[NSBundle.mainBundle URLForResource:@"wanxiang-lts-zh-hans" withExtension:@"gram" subdirectory:@"Rime"];
+    if (!model) {
+        NSURL *url=[RWModelStore installed:@"wanxiang"];
         if (url) model=[[RWOffline alloc] initWithURL:url];
-    });
+    }
     return model;
 }
 - (instancetype)initWithURL:(NSURL *)url {

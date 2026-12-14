@@ -1,0 +1,19 @@
+{
+  "wanxiang": {
+    "file": "wanxiang-lts-zh-hans.gram",
+    "bytes": 383928364,
+    "sha256": "9dee9f9135e46dd953cfd4d233d566d839f2447738503d6047211b2313ef8bf6",
+    "source": "https://github.com/amzxyz/RIME-LMDG/tree/wanxiang",
+    "license": "CC-BY-4.0",
+    "url": "https://whale.nextg.ai/whale-v1/wanxiang-lts-zh-hans.gram"
+  },
+  "nova": {
+    "file": "nova-v1.gguf",
+    "bytes": 111465824,
+    "sha256": "5f76983e19ce70d680a08cd899013aad79938ef756ba8e20f8b7b0eab6ad00e8",
+    "source": "https://github.com/nova-ime/nova-model/releases/tag/v1",
+    "license": "GPL-3.0",
+    "conversion": "scripts/nova-lm-only.cpp",
+    "url": "https://whale.nextg.ai/whale-v1/nova-v1.gguf"
+  }
+}

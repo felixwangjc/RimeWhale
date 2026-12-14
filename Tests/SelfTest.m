@@ -838,7 +838,7 @@ int RWEvaluate(NSString *dataDir,NSString *file,NSString *model,BOOL offline,BOO
             out[@"model_context"]=context;
             if (offline && choices.count>1 && context.length) {
                 start=NSProcessInfo.processInfo.systemUptime;
-                RWOffline *grammar=[RWOffline bundledModel]; CHECK(grammar);
+                RWOffline *grammar=[RWOffline installedModel]; CHECK(grammar);
                 NSInteger n=[grammar suggestion:choices context:context traditional:s.traditional];
                 out[@"model_ms"]=@(1000*(NSProcessInfo.processInfo.systemUptime-start));
                 if (n==NSNotFound) out[@"abstained"]=@YES;
