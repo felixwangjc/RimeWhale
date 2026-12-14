@@ -1,9 +1,9 @@
 """Publish both installers together. Retry an incomplete draft without deleting assets."""
 import hashlib
 import json
-from pathlib import Path
 import re
 import subprocess
+import time
 
 
 def checksum(file):
@@ -56,7 +56,18 @@ def release(remote, tag, files):
             if not data["draft"]:
                 raise SystemExit(f"已发布的版本缺少 {file.name}，请检查版本号。")
             print(f"上传 {file.name}", flush=True)
-            gh("upload", tag, str(file))
+            for attempt in range(3):
+                try:
+                    gh("upload", tag, str(file))
+                    break
+                except subprocess.CalledProcessError:
+                    # GitHub may have received the file before the connection reset.
+                    # Never overwrite an existing attachment on retry.
+                    if any(item["name"] == file.name for item in current()["assets"]):
+                        break
+                    if attempt == 2:
+                        raise
+                    time.sleep(3 * (attempt + 1))
     data = current()
     assets = {asset["name"]: asset for asset in data["assets"]}
     for name, signature in expected.items():
@@ -68,6 +79,8 @@ def release(remote, tag, files):
         data = current()
     if data["draft"]:
         raise SystemExit("Release 仍为草稿。")
+    # Draft attachment URLs use a temporary untagged-* path.
+    assets = {asset["name"]: asset for asset in data["assets"]}
     print(data["html_url"])
     for name in expected:
         print(assets[name]["browser_download_url"])
