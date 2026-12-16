@@ -579,6 +579,22 @@ static int shiftTests(void) {
         if (s.mode!=origin) { fprintf(stderr,"FAIL: return after session recreation, mode %ld\n",(long)origin); failures++; }
     }
     CHECK(failures==0);
+    // Electron may deliver a delayed Command release between duplicate Shift
+    // downs when switching windows with Command-grave. Switch only on Shift up.
+    for (NSNumber *side in @[@56,@60]) {
+        unsigned short k=side.unsignedShortValue;
+        [s setMode:RWChinese];
+        flags(s,55,0); flags(s,k,shift); flags(s,55,0);
+        CHECK(s.mode==RWChinese);
+        flags(s,k,shift); flags(s,k,0); flags(s,k,0);
+        CHECK(s.mode==RWEnglish);
+        flags(s,k,shift); flags(s,55,0); flags(s,55,0);
+        CHECK(s.mode==RWEnglish);
+        flags(s,k,0); CHECK(s.mode==RWChinese);
+        flags(s,k,shift); flags(s,55,0); press(s,h,@"A",0,shift); flags(s,k,0);
+        CHECK(s.mode==RWChinese); [s cancel];
+    }
+    puts("PASS: interleaved Command releases around duplicate left and right Shift events.");
     [s setMode:RWChinese];
     flags(s,56,shift); [s leave]; flags(s,56,0); CHECK(s.mode==RWChinese);
     flags(s,56,shift); flags(s,55,command|shift); flags(s,55,shift); flags(s,56,0);
@@ -637,8 +653,10 @@ static int preferencesTests(NSString *dir) {
     flags(s,58,NSEventModifierFlagOption); press(s,h,@"a",0,NSEventModifierFlagOption);
     flags(s,58,0); CHECK([d integerForKey:@"punctuationMode"]==1);
     [d setObject:@{@"key":@(RWModifierTap),@"flags":@(commandShift),@"name":@""} forKey:@"languageShortcutV2"];
-    flags(s,55,NSEventModifierFlagCommand); flags(s,56,commandShift);
-    flags(s,56,NSEventModifierFlagCommand); flags(s,55,0); CHECK(s.mode==RWChinese);
+    flags(s,55,NSEventModifierFlagCommand); flags(s,55,NSEventModifierFlagCommand);
+    flags(s,56,commandShift); flags(s,56,commandShift);
+    flags(s,56,NSEventModifierFlagCommand); flags(s,56,NSEventModifierFlagCommand);
+    flags(s,55,0); CHECK(s.mode==RWChinese);
     [s leave]; [d removePersistentDomainForName:suite];
 
     NSURL *folder=[NSURL fileURLWithPath:dir isDirectory:YES];

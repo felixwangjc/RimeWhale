@@ -41,6 +41,16 @@ BOOL RWBindingMatches(NSDictionary *binding, NSInteger key, NSEventModifierFlags
         [binding[@"flags"] unsignedIntegerValue]==(modifiers & mask);
 }
 
+static NSEventModifierFlags modifierForKey(unsigned short key) {
+    switch (key) {
+        case kVK_Shift: case kVK_RightShift: return NSEventModifierFlagShift;
+        case kVK_Command: case kVK_RightCommand: return NSEventModifierFlagCommand;
+        case kVK_Control: case kVK_RightControl: return NSEventModifierFlagControl;
+        case kVK_Option: case kVK_RightOption: return NSEventModifierFlagOption;
+        default: return 0;
+    }
+}
+
 @implementation RWModifierTracker {
     NSEventModifierFlags _held, _peak;
     BOOL _bothShifts;
@@ -61,7 +71,10 @@ BOOL RWBindingMatches(NSDictionary *binding, NSInteger key, NSEventModifierFlags
         return 0;
     }
     NSEventModifierFlags result=0;
-    BOOL shiftKey=event.keyCode==kVK_Shift || event.keyCode==kVK_RightShift;
+    NSEventModifierFlags changed=modifierForKey(event.keyCode);
+    // After a window switch, a key-up from the old client may report an empty
+    // mask while the new client is holding Shift. It cannot end this gesture.
+    if (_peak && changed && !(changed & (_held | current))) return 0;
     NSEventModifierFlags sides=event.modifierFlags & (NX_DEVICELSHIFTKEYMASK|NX_DEVICERSHIFTKEYMASK);
     if (sides==(NX_DEVICELSHIFTKEYMASK|NX_DEVICERSHIFTKEYMASK)) _bothShifts=YES;
     if ((event.modifierFlags & NSEventModifierFlagFunction) || _bothShifts) {
@@ -69,13 +82,13 @@ BOOL RWBindingMatches(NSDictionary *binding, NSInteger key, NSEventModifierFlags
     } else if (!current) {
         result=_peak;
         _peak=0;
-    } else if (shiftKey && current==NSEventModifierFlagShift) {
+    } else if (changed==NSEventModifierFlagShift && current==NSEventModifierFlagShift) {
         // A new physical Shift down is authoritative even if the client omitted
         // the previous key-up. Repeated reports of this down remain one tap.
         _peak=current;
     } else if (!_held) {
         _peak=current;
-    } else if ((_held & current)==_held && _peak==_held && current!=_held) {
+    } else if ((_held & current)==_held && _peak==_held && (current!=_held || (changed & current))) {
         _peak=current;
     } else if ((_held & current)!=current || current==_held) {
         _peak=0;
