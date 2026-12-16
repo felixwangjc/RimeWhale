@@ -167,7 +167,8 @@ static double logPartition(const float *logits,int n) {
     }
     llama_batch_free(batch);
     llama_memory_clear(mem,false);
-    if (!ok || op.cancelled) return result;
+    if (!ok) return nil;
+    if (op.cancelled) return result;
     double best=-INFINITY,second=-INFINITY;
     NSInteger winner=0;
     for (NSUInteger i=0;i<branches.count;i++) {
@@ -198,6 +199,12 @@ static NSOperationQueue *modelQueue(void) {
         queue.qualityOfService=NSQualityOfServiceUserInitiated;
     });
     return queue;
+}
++ (BOOL)passesInferenceCheck {
+    if (![self installed]) return NO;
+    RWPG200Model *model=[[RWPG200Model alloc] initWithNova:self==RWNovaGPT2.class];
+    RWPG200Result *result=[model score:@[@"梨花",@"理化"] context:@"课程同时涉及物理与化学" traditional:NO operation:nil];
+    return result && result.prediction!=NSNotFound;
 }
 + (void)releaseRemovedModels {
     BOOL pg=![RWPG200 installed], nova=![RWNovaGPT2 installed];

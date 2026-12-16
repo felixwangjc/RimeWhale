@@ -116,6 +116,7 @@ static double choiceMetric(id value) {
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
     willPerformHTTPRedirection:(NSHTTPURLResponse *)response newRequest:(NSURLRequest *)request
     completionHandler:(void (^)(NSURLRequest *))handler { handler(nil); }
+- (BOOL)coolingDown { return NSProcessInfo.processInfo.systemUptime<_retryAt; }
 - (void)unavailable:(NSString *)reason delay:(NSTimeInterval)delay {
     _lastIssue=[reason copy]; _retryAt=NSProcessInfo.processInfo.systemUptime+delay;
 }

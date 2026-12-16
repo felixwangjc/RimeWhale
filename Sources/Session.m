@@ -1,4 +1,5 @@
 #import "Session.h"
+#import "ModelRouter.h"
 #import "Shortcuts.h"
 #import "English.h"
 #import "Preferences.h"
@@ -61,6 +62,9 @@ static BOOL englishText(RWCandidate *item) {
     RWReranker *_model;
     RWJev *_jev;
     RWModelStats *_stats;
+    NSTimeInterval _rankStart;
+    NSMutableDictionary<NSString *,NSArray *> *_observations;
+    NSString *_rankIssue;
     RWRepair *_recent, *_replacement;
     NSMutableArray<RWRepair *> *_history;
     RWPendingDeletion *_pendingDeletion;
@@ -108,11 +112,12 @@ static BOOL englishText(RWCandidate *item) {
 }
 - (void)invalidateGeneration {
     [_stats reset];
+    _observations=nil; _rankIssue=nil;
     _revision++;
     _novaFinished=NO; _novaFailed=NO; _generationStatus=nil; _generatedChoice=nil; _translation=NO; _appleFallback=NO; _appleFinished=NO;
 }
 - (void)reset {
-    [self invalidateGeneration];
+    [self invalidateGeneration]; _automaticRoute=nil;
     [_engine clear]; [_pg200 cancel]; [_nova cancel]; [_model cancel]; [_jev cancel]; [_panel hide]; _typed=@""; _lettersAfterCaret=0; _choices=@[];
     _focus=0; _promoted=NO; _modelIndex=-1; _pg200Result=nil; _pg200Finished=NO; _pg200Failed=NO; _localContext=nil; _partial=NO; _replacement=nil;
     [self reloadIfNeeded];
@@ -146,7 +151,7 @@ static BOOL englishText(RWCandidate *item) {
     RWNotifySettings(_defaults);
 }
 - (void)settingsChanged:(NSNotification *)notification {
-    _reloadEngine=YES;
+    _reloadEngine=YES; _automaticRoute=nil;
     if (!_typed.length) [self reloadIfNeeded];
     _privateMode=[_defaults boolForKey:@"privateMode"];
     [self configureStats];
@@ -245,6 +250,9 @@ static BOOL englishText(RWCandidate *item) {
     if (_novaFailed) status=_hybrid ? @"Nova 不可用 · PG200" : @"Nova 不可用 · 词库";
     if (_appleFallback) status=_hybrid ? @"Apple 不可用 · PG200" : @"Apple 不可用 · 离线候选";
     if (_pg200Failed) status=_hybrid ? [status stringByAppendingString:@"（PG200 不可用）"] : @"PG200 不可用 · 词库";
+    if (_automaticRoute && !_privateMode && !_novaFailed && !_pg200Failed && !_appleFallback)
+        status=[@"自动 · " stringByAppendingString:_automaticRoute];
+    if (_rankIssue && !_privateMode) status=_rankIssue;
     NSString *info=[NSString stringWithFormat:@"%@%@ · %@    %@    %lu/%lu",
                     status,_promoted ? @" · 语境首选" : (_choices.firstObject.habitual ? @" · 常选首选" : @""),_traditional?@"繁":@"简",_typed,
                     (unsigned long)(page/pageSize+1),(unsigned long)((_choices.count+pageSize-1)/pageSize)];
@@ -297,7 +305,17 @@ static BOOL englishText(RWCandidate *item) {
     NSString *right=[self convertPinyinPart:[_typed substringFromIndex:NSMaxRange(span)]];
     return left && right ? [NSString stringWithFormat:@"%@%@%@",left,[_typed substringWithRange:span],right] : nil;
 }
-- (void)rankOffline:(NSArray *)words context:(NSString *)context baseline:(NSArray *)base {
+// Keep only the candidate for this revision in memory. Grade the first
+// choice the user would have got with Space, including protection rules.
+- (void)observeRoute:(NSString *)route first:(NSString *)first {
+    if ((!_stats && !_automaticRoute) || !first.length || _privateMode || IsSecureEventInputEnabled()) return;
+    if (!_observations) _observations=[NSMutableDictionary dictionary];
+    double elapsed=1000*(NSProcessInfo.processInfo.systemUptime-_rankStart);
+    _observations[route]=@[first,@(elapsed)];
+    if (_novaMode && _hybrid && _observations[@"PG200"] && _observations[@"Nova"])
+        _observations[RWPair]=@[_choices.firstObject.text,@(elapsed)];
+}
+- (void)rankOffline:(NSArray *)words context:(NSString *)context baseline:(NSArray<RWCandidate *> *)base {
     RWOffline *offline=[RWOffline installedModel];
     if (!offline) return;
     RWModelCall *call=[_stats begin:@"万象"];
@@ -306,6 +324,7 @@ static BOOL englishText(RWCandidate *item) {
     [call finish:YES];
     [_stats predict:@"万象" index:prediction choices:words];
     [self applyIndex:n baseline:base alternative:NO mayLead:NO];
+    [self observeRoute:@"万象" first:base.firstObject.text];
 }
 - (void)refresh {
     [self invalidateGeneration];
@@ -365,17 +384,33 @@ static BOOL englishText(RWCandidate *item) {
     }
     NSString *mark=_partial ? _engine.preedit : _typed;
     [_client setMarkedText:mark selectionRange:NSMakeRange(mark.length-_lettersAfterCaret,0) replacementRange:activeRange()];
-    NSString *model=RWLocalLanguageModel(_defaults);
+    NSString *generationModel=RWLocalLanguageModel(_defaults);
+    NSString *model=generationModel;
     RWJevProvider provider=RWActiveJevProvider(_defaults);
-    BOOL apple=provider==RWJevOff && [model isEqual:RWAppleModelID];
-    _appleMode=apple;
-    _novaMode=provider==RWJevOff && [_defaults boolForKey:@"novaEnabled"] && [RWNovaGPT2 installed];
-    _hybrid=((apple || _novaMode) && _localPairWithPG) || (provider!=RWJevOff && [_defaults boolForKey:@"jevWithPG200"]);
-    BOOL native=_hybrid || (provider==RWJevOff && [_defaults boolForKey:@"pg200Enabled"]);
+    NSString *localContext=_localContext ?: _context;
+    // Resolve once per word so adding letters never switches the active model.
+    if (!_automaticRoute && !_privateMode && !_partial && _choices.count>1)
+        _automaticRoute=[RWModelRouter choose:_defaults localContext:localContext sessionContext:_context cloudReady:!_jev.coolingDown];
+    BOOL native=NO;
+    if (_automaticRoute) {
+        provider=[_automaticRoute isEqual:RWCloud] ? RWJevTypeSafe : RWJevOff;
+        model=[_automaticRoute isEqual:@"Apple"] ? RWAppleModelID : nil;
+        if ([_automaticRoute hasPrefix:@"Ollama / "]) model=[_automaticRoute substringFromIndex:@"Ollama / ".length];
+        _appleMode=[model isEqual:RWAppleModelID];
+        _hybrid=[_automaticRoute isEqual:RWPair];
+        _novaMode=_hybrid || [_automaticRoute isEqual:@"Nova"];
+        native=_hybrid || [_automaticRoute isEqual:@"PG200"];
+    } else {
+        _appleMode=provider==RWJevOff && [model isEqual:RWAppleModelID];
+        _novaMode=provider==RWJevOff && [_defaults boolForKey:@"novaEnabled"] && [RWNovaGPT2 installed];
+        _hybrid=((_appleMode || _novaMode) && _localPairWithPG) || (provider!=RWJevOff && [_defaults boolForKey:@"jevWithPG200"]);
+        native=_hybrid || (provider==RWJevOff && [_defaults boolForKey:@"pg200Enabled"]);
+    }
+    BOOL apple=_appleMode;
     if (!_privateMode && !_partial && _choices.count>1) {
         NSArray<RWCandidate *> *base=_choices;
         __weak RWSession *weakSelf=self;
-        NSString *localContext=_localContext ?: _context;
+        _rankStart=NSProcessInfo.processInfo.systemUptime;
         BOOL useStandard=(provider!=RWJevOff || (model.length && !apple)) ? _context.length>0 : localContext.length>0;
         NSArray *standard=(!native || _hybrid) && useStandard ? [[base subarrayWithRange:NSMakeRange(0,MIN(RWModelCandidateLimit,base.count))] valueForKey:@"text"] : nil;
         if (provider!=RWJevOff && _context.length) {
@@ -387,7 +422,9 @@ static BOOL englishText(RWCandidate *item) {
                 if (!s || s->_focus) return;
                 if (!s->_jev.cached) [s->_stats predict:@"TypeSafe Jev" index:n choices:standard];
                 BOOL lead=RWJevAutoFirst(s->_defaults) && RWJevShouldPromote(n,s->_jev.confidence,s->_jev.probability);
-                [s applyIndex:n baseline:base alternative:YES mayLead:lead]; [s display];
+                [s applyIndex:n baseline:base alternative:YES mayLead:lead];
+                if (!s->_jev.cached) [s observeRoute:RWCloud first:s->_alternativeLeads ? s->_alternativeChoice.text : base.firstObject.text];
+                [s display];
             }];
         }
         if (native && localContext.length) {
@@ -399,12 +436,13 @@ static BOOL englishText(RWCandidate *item) {
                 RWSession *s=weakSelf;
                 if (!s || s->_privateMode || IsSecureEventInputEnabled() || s->_focus) return;
                 s->_pg200Finished=YES; s->_pg200Result=result;
-                if (!result) { s->_pg200Failed=YES; [s display]; return; }
+                if (!result) { s->_pg200Failed=YES; [RWModelRouter failed:@"PG200" defaults:s->_defaults]; [s display]; return; }
                 if (![s markedTextFollowsContext:localContext]) return;
                 [s->_stats predict:@"PG200" index:result.prediction choices:readings];
-                if (result.index==NSNotFound) return;
                 [s applyIndex:result.index baseline:base alternative:NO mayLead:result.promote && RWPG200AutoFirst(s->_defaults)];
-                [s display];
+                if (result.prediction!=NSNotFound)
+                    [s observeRoute:@"PG200" first:s->_localLeads ? s->_localChoice.text : base.firstObject.text];
+                if (result.index!=NSNotFound) [s display];
             }];
         }
         if (_novaMode && localContext.length) {
@@ -413,9 +451,12 @@ static BOOL englishText(RWCandidate *item) {
                 RWSession *s=weakSelf;
                 if (!s || s->_privateMode || IsSecureEventInputEnabled() || s->_focus) return;
                 s->_novaFinished=YES; s->_novaFailed=result==nil;
+                if (!result) [RWModelRouter failed:@"Nova" defaults:s->_defaults];
                 if (result && [s markedTextFollowsContext:localContext]) {
                     [s->_stats predict:@"Nova" index:result.prediction choices:words];
                     [s applyIndex:result.index baseline:base alternative:YES mayLead:result.promote && RWPG200AutoFirst(s->_defaults)];
+                    if (result.prediction!=NSNotFound)
+                        [s observeRoute:@"Nova" first:s->_alternativeLeads ? s->_alternativeChoice.text : base.firstObject.text];
                 }
                 [s display];
             }];
@@ -425,19 +466,28 @@ static BOOL englishText(RWCandidate *item) {
             if (apple && !native) {
                 [self rankOffline:standard context:context baseline:base];
             }
+            if (!apple && _defaults==NSUserDefaults.standardUserDefaults) [RWReranker prepareLocalModel:model];
             [_model request:standard code:_typed context:context model:model completion:^(NSInteger n){
                 RWSession *s=weakSelf;
                 if (!s || s->_privateMode || IsSecureEventInputEnabled() || s->_focus || ![s markedTextFollowsContext:context]) return;
-                if (s->_stats) [s->_stats predict:apple ? @"Apple" : RWOllamaLabel(model) index:n choices:standard];
+                NSString *label=apple ? @"Apple" : RWOllamaLabel(model);
+                if (s->_model.rankUnavailable) {
+                    BOOL warming=!apple && [RWReranker isWarming:model];
+                    if (!warming) [RWModelRouter failed:label defaults:s->_defaults];
+                    if (!apple) s->_rankIssue=warming ? @"Ollama 加载中 · 词库" : @"Ollama 未就绪 · 词库";
+                } else {
+                    [s->_stats predict:label index:n choices:standard];
+                    [s observeRoute:label first:base.firstObject.text];
+                }
                 s->_appleFinished=apple; s->_appleFallback=apple && s->_model.rankUnavailable;
                 [s applyIndex:n baseline:base alternative:apple mayLead:NO]; [s display];
             }];
-        } else if (![_defaults boolForKey:@"dictionaryOnly"] && !_novaMode && !native && provider==RWJevOff && !model.length && localContext.length) {
+        } else if ((!_automaticRoute || [_automaticRoute isEqual:@"万象"]) && ![_defaults boolForKey:@"dictionaryOnly"] && !_novaMode && !native && provider==RWJevOff && !model.length && localContext.length) {
             [self rankOffline:standard context:localContext baseline:base];
         }
     }
     // Only generate automatically when the dictionary covers a prefix of a long reading.
-    if (!_privateMode && !_partial && provider==RWJevOff && model.length && RWSentenceSuggestionsEnabled(_defaults) && _typed.length>=12 &&
+    if (!_privateMode && !_partial && RWActiveJevProvider(_defaults)==RWJevOff && generationModel.length && RWSentenceSuggestionsEnabled(_defaults) && _typed.length>=12 &&
         !_choices.firstObject.english && ![_typed isEqualToString:_typed.uppercaseString]) {
         NSArray *parts=[_engine.preedit componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@" '"]];
         NSUInteger count=0;
@@ -476,6 +526,7 @@ static BOOL englishText(RWCandidate *item) {
     NSRange mark;
     @try { mark=[_client markedRange]; } @catch (NSException *ex) { return; }
     NSUInteger revision=++_revision;
+    _observations=nil; [_stats reset];
     [_model cancel]; [_jev cancel]; [_pg200 cancel]; [_nova cancel];
     _generationStatus=automatic ? nil : (kind==RWSentence ? @"正在转换整句…" : @"正在翻译…");
     [self display];
@@ -578,7 +629,13 @@ static BOOL englishText(RWCandidate *item) {
     RWRepair *repair=_replacement;
     BOOL verifiedRepair=repair && [repair readyAt:NSMakeRange(start,0)];
     [_client insertText:output replacementRange:activeRange()];
-    if (_stats && selection!=RWRaw && !assembled && !IsSecureEventInputEnabled()) [_stats commit:word];
+    if (!_privateMode && selection!=RWRaw && !assembled && !IsSecureEventInputEnabled()) {
+        [_stats commit:word];
+        for (NSString *route in _observations) {
+            NSArray *answer=_observations[route];
+            [RWModelRouter record:route hit:[answer[0] isEqual:word] milliseconds:[answer[1] doubleValue] defaults:_defaults];
+        }
+    }
     [self reset];
     NSRange after=[_client selectedRange];
     _nextLocation=after.location;
@@ -663,8 +720,8 @@ static BOOL englishText(RWCandidate *item) {
     }
     if (!contiguous) [self forgetContext];
     _localContext=nil;
-    BOOL inProcess=_mode!=RWEnglish && (RWActiveJevProvider(_defaults)==RWJevOff ?
-        ([_defaults boolForKey:@"appleModelEnabled"] || [_defaults boolForKey:@"pg200Enabled"] || ![_defaults stringForKey:@"ollamaModel"].length) : [_defaults boolForKey:@"jevWithPG200"]);
+    BOOL inProcess=_mode!=RWEnglish && ([_defaults boolForKey:RWAutoSelect] || (RWActiveJevProvider(_defaults)==RWJevOff ?
+        ([_defaults boolForKey:@"appleModelEnabled"] || [_defaults boolForKey:@"pg200Enabled"] || ![_defaults stringForKey:@"ollamaModel"].length) : [_defaults boolForKey:@"jevWithPG200"]));
     if (inProcess && !_privateMode && !IsSecureEventInputEnabled() && !caret.length && caret.location!=NSNotFound && caret.location>0) {
         NSUInteger length=MIN(48,caret.location);
         @try {

@@ -15,6 +15,7 @@ NSUInteger RWPG200CandidateLimit(NSString *code, NSString *preedit);
 @interface RWPG200 : NSObject
 @property(strong) RWModelStats *stats;
 + (BOOL)installed;
++ (BOOL)passesInferenceCheck; // configuration helper only
 + (void)releaseRemovedModels;
 - (void)request:(NSArray<NSString *> *)words context:(NSString *)context traditional:(BOOL)traditional
      completion:(void (^)(RWPG200Result *result))completion;

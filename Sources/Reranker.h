@@ -4,6 +4,10 @@ FOUNDATION_EXPORT const NSUInteger RWModelCandidateLimit;
 @interface RWReranker : NSObject <NSURLSessionTaskDelegate>
 @property(strong) RWModelStats *stats;
 @property(readonly) BOOL rankUnavailable;
+@property(readonly,copy) NSDictionary<NSString *,NSString *> *modelDigests;
++ (void)prepareLocalModel:(NSString *)model;
++ (BOOL)isWarming:(NSString *)model;
+- (void)probe:(NSString *)model completion:(void (^)(BOOL success))completion;
 - (void)listLocalModels:(void (^)(NSArray<NSString *> *models))completion;
 - (void)cancel;
 - (void)close;

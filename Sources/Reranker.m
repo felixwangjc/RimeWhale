@@ -18,6 +18,7 @@ static NSMutableURLRequest *requestFor(NSString *route, NSDictionary *body, NSTi
     NSURLSession *_session;
     NSURLSessionDataTask *_task;
     RWModelCall *_call;
+    BOOL _probing;
     NSUInteger _generation;
     id<RWAppleGenerating> _apple;
 }
@@ -29,12 +30,14 @@ static NSMutableURLRequest *requestFor(NSString *route, NSDictionary *body, NSTi
 
 - (void)post:(NSMutableURLRequest *)req inference:(NSString *)model generation:(NSUInteger)generation reply:(void (^)(NSDictionary *))reply {
     if (model && self.stats) _call=[self.stats begin:RWOllamaLabel(model)];
+    if (model && self->_probing) req.timeoutInterval=90;
     _task=[_session dataTaskWithRequest:req completionHandler:^(NSData *data,NSURLResponse *response,NSError *error){
         if (generation!=self->_generation) return;
         self->_task=nil;
         NSDictionary *object=!error && [(NSHTTPURLResponse *)response statusCode]==200 ? jsonObject(data) : nil;
-        [self->_call finish:object!=nil && !object[@"error"]]; self->_call=nil;
+        RWModelCall *call=self->_call; self->_call=nil;
         reply(object);
+        [call finish:object!=nil && !object[@"error"] && !self.rankUnavailable];
     }];
     [_task resume];
 }
@@ -58,13 +61,17 @@ static NSMutableURLRequest *requestFor(NSString *route, NSDictionary *body, NSTi
         if (error || [(NSHTTPURLResponse *)response statusCode]!=200 || ![models isKindOfClass:NSArray.class]) {
             completion(nil); return;
         }
+        NSMutableDictionary *digests=[NSMutableDictionary dictionary];
         NSMutableOrderedSet<NSString *> *names=[NSMutableOrderedSet orderedSet];
         for (id model in models) {
             if (![model isKindOfClass:NSDictionary.class] || model[@"remote_host"] || model[@"remote_model"]) continue;
             id name=model[@"name"];
-            if ([name isKindOfClass:NSString.class] && [name length] && ![[name lowercaseString] containsString:@"cloud"])
-                [names addObject:name];
+            if ([name isKindOfClass:NSString.class] && [name length] && ![[name lowercaseString] containsString:@"cloud"] &&
+                ![RWOllamaLabel(name) isEqual:@"Ollama"] && [model[@"digest"] isKindOfClass:NSString.class]) {
+                [names addObject:name]; digests[name]=model[@"digest"];
+            }
         }
+        self->_modelDigests=digests.copy;
         completion([names.array sortedArrayUsingSelector:@selector(localizedStandardCompare:)]);
     }];
     [_task resume];
@@ -73,7 +80,36 @@ static NSMutableURLRequest *requestFor(NSString *route, NSDictionary *body, NSTi
     [self ensureSession];
     [self post:requestFor(@"api/show",@{@"model":model},2) inference:nil generation:generation reply:^(NSDictionary *info){
         BOOL local=!info[@"remote_host"] && !info[@"remote_model"] && [info[@"model_info"] isKindOfClass:NSDictionary.class] && [info[@"model_info"] count]>0;
-        reply(local ? info : nil);
+        NSArray *capabilities=[info[@"capabilities"] isKindOfClass:NSArray.class] ? info[@"capabilities"] : nil;
+        BOOL supports=!capabilities || [capabilities containsObject:@"completion"] || [capabilities containsObject:@"decision"];
+        reply(local && supports ? info : nil);
+    }];
+}
+// Use the production prompt, parser and local-only check. The fixed probe
+// may wait for a cold load. Never send the active user's text to warm a model.
+- (void)probe:(NSString *)model completion:(void (^)(BOOL))completion {
+    if (!model.length || [model.lowercaseString containsString:@"cloud"] || [model isEqual:RWAppleModelID]) {
+        completion(NO); return;
+    }
+    _probing=YES;
+    [self request:@[@"邮箱",@"油箱"] code:@"youxiang" context:@"汽车" model:model completion:^(NSInteger index){
+        self->_probing=NO;
+        completion(!self.rankUnavailable && index!=NSNotFound);
+    }];
+}
+static NSString *warmingName;
++ (BOOL)isWarming:(NSString *)model { return [warmingName isEqual:model]; }
++ (void)prepareLocalModel:(NSString *)model {
+    static NSMutableDictionary *next;
+    static RWReranker *warming;
+    if (!next) next=[NSMutableDictionary dictionary];
+    NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+    if (warming || now<[next[model] doubleValue]) return;
+    warmingName=[model copy];
+    warming=[RWReranker new];
+    [warming probe:model completion:^(BOOL success){
+        next[model]=@(NSProcessInfo.processInfo.systemUptime+(success ? 100 : 15));
+        [warming close]; warming=nil; warmingName=nil;
     }];
 }
 - (void)askApple:(NSString *)prompt instructions:(NSString *)instructions choices:(NSArray *)choices
@@ -96,7 +132,8 @@ static NSMutableURLRequest *requestFor(NSString *route, NSDictionary *body, NSTi
           model:(NSString *)model completion:(void (^)(NSInteger))completion {
     [self cancel];
     _rankUnavailable=NO;
-    if (!model.length || !choices.count || !context.length || [model.lowercaseString containsString:@"cloud"]) return;
+    void (^failed)(void)=^{ self->_rankUnavailable=YES; completion(NSNotFound); };
+    if (!model.length || !choices.count || !context.length || [model.lowercaseString containsString:@"cloud"]) { failed(); return; }
     if (choices.count>RWModelCandidateLimit) choices=[choices subarrayWithRange:NSMakeRange(0,RWModelCandidateLimit)];
     NSUInteger generation=_generation;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,180*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
@@ -113,7 +150,7 @@ static NSMutableURLRequest *requestFor(NSString *route, NSDictionary *body, NSTi
             return;
         }
         [self verifiedModel:model generation:generation reply:^(NSDictionary *info){
-            if (!info) return;
+            if (!info) { failed(); return; }
             NSDictionary *sample=@{@"上文":context,@"拼音":code,@"候选词":choices};
             NSString *abstain=@"（不推荐）";
             NSArray *options=[choices arrayByAddingObject:abstain];
@@ -127,7 +164,7 @@ static NSMutableURLRequest *requestFor(NSString *route, NSDictionary *body, NSTi
                     id answers=outer[@"answers"];
                     id answer=[answers isKindOfClass:NSDictionary.class] ? answers[@"word"] : nil;
                     id word=[answer isKindOfClass:NSDictionary.class] ? answer[@"choice"] : nil;
-                    if ([options containsObject:word ?: NSNull.null]) completion([choices indexOfObject:word]);
+                    if ([options containsObject:word ?: NSNull.null]) completion([choices indexOfObject:word]); else failed();
                 }];
                 return;
             }
@@ -141,12 +178,13 @@ static NSMutableURLRequest *requestFor(NSString *route, NSDictionary *body, NSTi
                 [self post:requestFor(@"api/chat",body,3) inference:model generation:generation reply:^(NSDictionary *outer) {
                     id message=outer[@"message"];
                     id content=[message isKindOfClass:NSDictionary.class] ? message[@"content"] : nil;
-                    if (![content isKindOfClass:NSString.class]) return;
+                    if (![content isKindOfClass:NSString.class]) { failed(); return; }
                     NSString *letter=[content stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-                    if (letter.length!=1) return;
+                    if (letter.length!=1) { failed(); return; }
                     NSInteger index=(NSInteger)[letter characterAtIndex:0]-'A';
                     if (index>=0 && index<(NSInteger)options.count)
                         completion(index==(NSInteger)choices.count ? NSNotFound : index);
+                    else failed();
                 }];
                 return;
             }
@@ -160,11 +198,12 @@ static NSMutableURLRequest *requestFor(NSString *route, NSDictionary *body, NSTi
             [self post:requestFor(@"api/chat",body,3) inference:model generation:generation reply:^(NSDictionary *outer){
                 id msg=outer[@"message"];
                 id content=[msg isKindOfClass:NSDictionary.class] ? msg[@"content"] : nil;
-                if (![content isKindOfClass:NSString.class]) return;
+                if (![content isKindOfClass:NSString.class]) { failed(); return; }
                 id word=jsonObject([content dataUsingEncoding:NSUTF8StringEncoding])[@"word"];
-                if (![word isKindOfClass:NSString.class]) return;
+                if (![word isKindOfClass:NSString.class]) { failed(); return; }
                 NSUInteger index=[choices indexOfObject:word];
                 if (index!=NSNotFound || [word isEqual:abstain]) completion((NSInteger)index);
+                else failed();
             }];
         }];
     });
@@ -172,6 +211,7 @@ static NSMutableURLRequest *requestFor(NSString *route, NSDictionary *body, NSTi
 - (void)generate:(RWGenerationKind)kind source:(NSString *)source reading:(NSString *)reading draft:(NSString *)draft context:(NSString *)context
      traditional:(BOOL)traditional model:(NSString *)model completion:(void (^)(NSString *,NSString *))completion {
     [self cancel];
+    _rankUnavailable=NO;
     if (!source.length || source.length>96) { completion(nil,nil); return; }
     NSUInteger generation=_generation;
     NSString *script=traditional ? @"繁體中文" : @"简体中文";

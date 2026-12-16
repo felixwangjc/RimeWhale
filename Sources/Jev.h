@@ -33,5 +33,5 @@ FOUNDATION_EXPORT BOOL RWJevShouldPromote(NSInteger index, double confidence, do
 - (void)settingsChanged;
 @property(readonly,copy) NSString *lastIssue;
 @property(readonly) double confidence, probability;
-@property(readonly) BOOL cached;
+@property(readonly) BOOL cached, coolingDown;
 @end

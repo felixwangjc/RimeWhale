@@ -1,4 +1,5 @@
 #import "ModelStore.h"
+#import "ModelRouter.h"
 #import "PG200.h"
 #import "Preferences.h"
 #import "Jev.h"
@@ -97,10 +98,19 @@ static NSString *packTitle(void) {
 
 + (void)showStats:(id)sender {
     NSAlert *panel=[NSAlert new];
-    panel.messageText=@"模型统计 · 本地 INFO 日志";
+    panel.messageText=@"模型统计与自动选模";
     panel.informativeText=@"命中率按选词建议与上屏词一致的比例计算。平均响应时间只计成功返回，不含输入等待。取消和失败计入调用次数。日志最多保留约 4 MiB，不保存输入内容。";
     NSDictionary *stats=[RWModelStats summary];
     NSMutableArray *lines=[NSMutableArray array];
+    NSDictionary *history=[NSUserDefaults.standardUserDefaults dictionaryForKey:RWRouteHistory];
+    for (NSString *name in [history.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)]) {
+        NSDictionary *row=history[name];
+        double n=[row[@"n"] doubleValue];
+        if (n>0) [lines addObject:[NSString stringWithFormat:@"%@ · 首选命中 %.1f%% · %.1f ms",name,
+            100*[row[@"hits"] doubleValue]/n,[row[@"ms"] doubleValue]/n]];
+    }
+    if (lines.count) [lines insertObject:@"自动选模依据 · 近期首选与上屏一致率，含等待时间" atIndex:0];
+    if (stats.count) [lines addObject:@"本地 INFO 日志 · 各模型的原始建议"];
     for (NSString *name in [stats.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)]) {
         NSDictionary *row=stats[name];
         NSInteger hits=[row[@"hit"] integerValue], scored=hits+[row[@"miss"] integerValue], replies=[row[@"response"] integerValue];
@@ -113,7 +123,7 @@ static NSString *packTitle(void) {
     scroll.hasVerticalScroller=YES; scroll.borderType=NSBezelBorder;
     NSTextView *info=[[NSTextView alloc] initWithFrame:scroll.contentView.bounds];
     info.editable=NO; info.verticallyResizable=YES; info.autoresizingMask=NSViewWidthSizable;
-    info.string=lines.count ? [lines componentsJoinedByString:@"\n\n"] : @"暂无记录。勾选「记录模型统计」并保存后开始统计。";
+    info.string=lines.count ? [lines componentsJoinedByString:@"\n\n"] : @"暂无记录。开启自动选模或本地统计并保存后开始统计。";
     scroll.documentView=info; panel.accessoryView=scroll;
     [panel addButtonWithTitle:@"完成"];
     if (stats.count) [panel addButtonWithTitle:@"显示日志"];
@@ -207,6 +217,7 @@ BOOL RWPG200AutoFirst(NSUserDefaults *defaults) { return enabledByDefault(defaul
 
 NSString *RWModelStatus(NSUserDefaults *defaults) {
     if ([defaults boolForKey:@"privateMode"]) return @"私密 · 词库";
+    if ([defaults boolForKey:RWAutoSelect]) return RWActiveJevProvider(defaults)==RWJevTypeSafe ? @"自动选模 · 可用 Jev" : @"自动选模 · 仅本机";
     switch (RWActiveJevProvider(defaults)) {
         case RWJevTypeSafe: return [defaults boolForKey:@"jevWithPG200"] ? @"TypeSafe Jev + 本机 PG200" : @"云端 · TypeSafe Jev";
         case RWJevOff: break;
@@ -232,24 +243,27 @@ void RWShowPreferences(void) {
     NSAlert *alert=[NSAlert new]; alert.messageText=@"鲸输入法设置";
     alert.icon=[NSBundle.mainBundle imageForResource:@"RimeWhale"];
     alert.informativeText=[NSString stringWithFormat:@"当前模型  %@\n组词时，⌃⌥G 转整句，⌃⌥T 中英互译，Tab 采纳。",RWModelStatus(d)];
-    NSView *view=[[NSView alloc] initWithFrame:NSMakeRect(0,0,340,464)];
+    NSView *view=[[NSView alloc] initWithFrame:NSMakeRect(0,0,340,494)];
     alert.accessoryView=view;
     NSTextField *version=[NSTextField labelWithString:[NSString stringWithFormat:@"版本 %@（%@）",
         NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"],NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"]]];
-    version.frame=NSMakeRect(0,433,154,22);
+    version.frame=NSMakeRect(0,463,154,22);
     [view addSubview:version];
     NSButton *source=[NSButton buttonWithTitle:@"更新源…" target:RWUpdates.class action:@selector(configure:)];
-    source.frame=NSMakeRect(152,429,82,28);
+    source.frame=NSMakeRect(152,459,82,28);
     [view addSubview:source];
     NSButton *check=[NSButton buttonWithTitle:@"检查更新" target:RWUpdates.class action:@selector(check:)];
-    check.frame=NSMakeRect(235,429,99,28);
+    check.frame=NSMakeRect(235,459,99,28);
     [view addSubview:check];
     __attribute__((objc_precise_lifetime)) RWModelMenuAction *downloads=[RWModelMenuAction new];
     downloads.settings=alert;
     NSButton *packs=[NSButton buttonWithTitle:packTitle() target:downloads action:@selector(download:)];
-    packs.frame=NSMakeRect(0,393,208,28); [view addSubview:packs]; downloads.packs=packs;
+    packs.frame=NSMakeRect(0,423,208,28); [view addSubview:packs]; downloads.packs=packs;
     NSButton *remove=[NSButton buttonWithTitle:@"删除模型…" target:downloads action:@selector(removeModel:)];
-    remove.frame=NSMakeRect(212,393,122,28); [view addSubview:remove];
+    remove.frame=NSMakeRect(212,423,122,28); [view addSubview:remove];
+    NSButton *router=[NSButton checkboxWithTitle:@"按历史首选命中率和响应速度自动选模" target:nil action:NULL];
+    router.frame=NSMakeRect(0,393,336,24); router.state=[d boolForKey:RWAutoSelect]; [view addSubview:router];
+    router.toolTip=@"仅在本机保存每种模式的汇总分数。只有已启用直连时才允许 Jev，Ollama 须通过推理检测。关闭后恢复手动选择。";
     NSButton *stats=[NSButton checkboxWithTitle:@"记录模型统计（本地 INFO）" target:nil action:NULL];
     stats.frame=NSMakeRect(0,362,218,24); stats.state=[d boolForKey:RWModelStatsEnabled]; [view addSubview:stats];
     NSButton *summary=[NSButton buttonWithTitle:@"查看统计…" target:RWModelMenuAction.class action:@selector(showStats:)];
@@ -291,6 +305,7 @@ void RWShowPreferences(void) {
         if (!RWBindingMatches(language.binding,[punct.binding[@"key"] integerValue],[punct.binding[@"flags"] unsignedIntegerValue])) break;
         alert.informativeText=@"请选择两组不同的快捷键。";
     }
+    [d setBool:router.state==NSControlStateValueOn forKey:RWAutoSelect];
     [d setBool:stats.state==NSControlStateValueOn forKey:RWModelStatsEnabled];
     [d setBool:automatic.state==NSControlStateValueOn forKey:@"autoEnglish"];
     [d setBool:sentence.state==NSControlStateValueOn forKey:@"autoSentence"];

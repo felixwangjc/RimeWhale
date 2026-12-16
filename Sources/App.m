@@ -1,4 +1,5 @@
 #import "ModelStore.h"
+#import "ModelRouter.h"
 #import "Offline.h"
 #import "Session.h"
 #import "English.h"
@@ -73,50 +74,106 @@ static BOOL prepareInput(void) {
 - (void)selectTypeSafe:(id)sender { RWOpenConfiguration(@"--configure-typesafe",_session.jevIssue); }
 - (void)disableJev:(id)sender { RWSetJevProvider(NSUserDefaults.standardUserDefaults,RWJevOff); }
 
+static void configureLocalModel(void (^finished)(void));
+static void verifyOllama(NSArray<NSString *> *models, NSDictionary *digests, void (^finished)(void)) {
+    NSAlert *pick=[NSAlert new]; pick.messageText=@"检测 Ollama 模型";
+    pick.informativeText=@"用固定的中文样例试选词，不读取当前输入。首次加载可能需要几十秒，检测通过后即可选择。";
+    NSPopUpButton *names=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,0,340,28) pullsDown:NO];
+    [names addItemsWithTitles:models]; pick.accessoryView=names;
+    [pick addButtonWithTitle:@"检测"]; [pick addButtonWithTitle:@"取消"];
+    if ([pick runModal]!=NSAlertFirstButtonReturn) { configureLocalModel(finished); return; }
+    NSString *name=names.titleOfSelectedItem;
+    NSAlert *progress=[NSAlert new]; progress.messageText=[@"正在试运行 " stringByAppendingString:name];
+    progress.informativeText=@"正在加载本机模型并验证选词结果。取消不会改变原有检测状态。";
+    [progress addButtonWithTitle:@"取消"];
+    // A separate helper keeps the network callbacks off the modal run loop.
+    NSTask *probe=[NSTask new];
+    probe.executableURL=NSBundle.mainBundle.executableURL;
+    probe.arguments=@[@"--probe-ollama",name];
+    NSError *launchError=nil;
+    if (![probe launchAndReturnError:&launchError]) {
+        [[NSAlert alertWithError:launchError] runModal]; configureLocalModel(finished); return;
+    }
+    NSTimer *timer=[NSTimer timerWithTimeInterval:0.1 repeats:YES block:^(NSTimer *timer){
+        if (!probe.running) [NSApp stopModalWithCode:NSModalResponseOK];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:timer forMode:NSModalPanelRunLoopMode];
+    NSModalResponse answer=[progress runModal];
+    [timer invalidate];
+    if (probe.running) [probe terminate];
+    if (answer==NSModalResponseOK) {
+        BOOL passed=probe.terminationStatus==0;
+        NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+        [RWModelRouter check:name digest:digests[name] passed:passed defaults:d];
+        RWNotifySettings(d);
+        NSAlert *result=[NSAlert new];
+        result.messageText=passed ? @"检测通过" : @"未收到有效的选词结果";
+        result.informativeText=passed ? [name stringByAppendingString:@" 已可选择。"] : @"请检查 Ollama 是否运行、模型是否完整以及内存是否足够。可以随时重试。";
+        [result addButtonWithTitle:@"完成"]; [result runModal];
+    }
+    configureLocalModel(finished);
+}
 static void configureLocalModel(void (^finished)(void)) {
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     RWReranker *list=[RWReranker new];
     [list listLocalModels:^(NSArray<NSString *> *models){
         [list close];
         NSAlert *alert=[NSAlert new]; alert.messageText=@"本地模型";
-        BOOL installed=[RWPG200 installed];
-        alert.informativeText=installed ? @"选择 Apple 端侧模型时，PG200 会先提供快速建议。也可选择本机 Ollama 模型。"
-            : @"如需使用 PG200，可点「安装 PG200…」下载本地模型。";
-        NSPopUpButton *choices=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,0,340,28) pullsDown:NO];
-        choices.autoenablesItems=NO;
+        BOOL present=[RWPG200 installed];
+        BOOL installed=present && ![RWModelRouter cooling:@"PG200" defaults:defaults] && [RWPG200 passesInferenceCheck];
+        BOOL novaReady=![RWModelRouter cooling:@"Nova" defaults:defaults] && (![RWNovaGPT2 installed] || [RWNovaGPT2 passesInferenceCheck]);
+        alert.informativeText=[defaults boolForKey:RWAutoSelect] ? @"自动选模已开启。切换只修改手动模式的首选，并关闭云端授权。" : @"切换到本地模型后会关闭云端建议。";
+        NSString *hint=!models ? @"未连接到本机 Ollama。" : models.count ? @"灰色 Ollama 模型可通过「检测…」重新试运行。" : @"未发现本机 Ollama 模型。";
+        alert.informativeText=[alert.informativeText stringByAppendingFormat:@"\n%@",hint];
+        NSPopUpButton *choices=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,0,390,28) pullsDown:NO];
+        choices.autoenablesItems=NO; choices.menu.autoenablesItems=NO;
         [choices addItemWithTitle:[RWModelStore title:@"离线 · 万象" key:@"wanxiang"]];
-        [choices addItemWithTitle:installed ? @"本机 · Suzu PG200" : @"本机 · Suzu PG200（待安装）"];
+        [choices addItemWithTitle:installed ? @"本机 · Suzu PG200" : present ? @"本机 · Suzu PG200（暂不可用）" : @"本机 · Suzu PG200（待安装）"];
         [choices itemAtIndex:1].enabled=installed;
         NSString *appleIssue=RWAppleAvailabilityIssue();
+        if (!appleIssue && [RWModelRouter cooling:@"Apple" defaults:defaults]) appleIssue=@"暂不可用";
         [choices addItemWithTitle:appleIssue ? [@"Apple 端侧模型 · " stringByAppendingString:appleIssue] : @"本机 · Apple 端侧模型"];
         [choices itemAtIndex:2].enabled=appleIssue==nil;
         NSString *nova=installed ? @"本机 · Nova GPT-2 + PG200" : @"本机 · Nova GPT-2";
         [choices addItemWithTitle:[RWModelStore title:nova key:@"nova"]];
-        if (installed) [choices addItemWithTitle:[RWModelStore title:@"本机 · 仅 Nova GPT-2" key:@"nova"]];
+        if (!novaReady) choices.lastItem.title=[nova stringByAppendingString:@"（暂不可用）"];
+        choices.lastItem.enabled=novaReady;
+        if (installed) { [choices addItemWithTitle:[RWModelStore title:@"本机 · 仅 Nova GPT-2" key:@"nova"]]; choices.lastItem.enabled=novaReady; }
         NSInteger dictionaryIndex=choices.numberOfItems;
         [choices addItemWithTitle:@"离线 · 仅词库"];
         alert.informativeText=[alert.informativeText stringByAppendingString:@"\n首次切换到万象或 Nova 时下载模型，升级后可继续使用。"];
-        for (NSString *name in models) {
-            [choices addItemWithTitle:[@"Ollama · " stringByAppendingString:name]];
-            choices.lastItem.representedObject=name;
-        }
         NSString *saved=[defaults stringForKey:@"ollamaModel"];
+        NSMenuItem *savedItem=nil;
+        for (NSString *name in models) {
+            NSNumber *ok=[RWModelRouter checked:name digest:list.modelDigests[name] defaults:defaults];
+            BOOL cooling=[RWModelRouter cooling:RWOllamaLabel(name) defaults:defaults];
+            NSString *reason=!ok ? @"（待检测）" : !ok.boolValue ? @"（推理失败）" : cooling ? @"（暂不可用）" : @"";
+            [choices addItemWithTitle:[NSString stringWithFormat:@"Ollama · %@%@",name,reason]];
+            choices.lastItem.representedObject=name;
+            choices.lastItem.enabled=!reason.length;
+            if ([name isEqual:saved] && choices.lastItem.enabled) savedItem=choices.lastItem;
+        }
         if ([defaults boolForKey:@"pg200Enabled"] && installed) [choices selectItemAtIndex:1];
         else if ([defaults boolForKey:@"appleModelEnabled"] && !appleIssue) [choices selectItemAtIndex:2];
-        else if ([defaults boolForKey:@"novaEnabled"]) [choices selectItemAtIndex:installed && [defaults boolForKey:@"novaOnly"] ? 4 : 3];
-        else if (saved.length && [models containsObject:saved]) [choices selectItemWithTitle:[@"Ollama · " stringByAppendingString:saved]];
+        else if ([defaults boolForKey:@"novaEnabled"] && novaReady) [choices selectItemAtIndex:installed && [defaults boolForKey:@"novaOnly"] ? 4 : 3];
+        else if (savedItem) [choices selectItem:savedItem];
         else if ([defaults boolForKey:@"dictionaryOnly"] || ![RWModelStore installed:@"wanxiang"]) [choices selectItemAtIndex:dictionaryIndex];
         alert.accessoryView=choices;
         [alert addButtonWithTitle:@"切换"]; [alert addButtonWithTitle:@"取消"];
         [NSApp activateIgnoringOtherApps:YES];
-        if (!installed) [alert addButtonWithTitle:@"安装 PG200…"];
+        if (!present) [alert addButtonWithTitle:@"安装 PG200…"];
+        NSInteger verifyIndex=alert.buttons.count;
+        if (models.count) [alert addButtonWithTitle:@"检测…"];
         NSModalResponse choice=[alert runModal];
-        if (!installed && choice==NSAlertThirdButtonReturn) {
+        if (models.count && choice==NSAlertFirstButtonReturn+verifyIndex) {
+            verifyOllama(models,list.modelDigests,finished); return;
+        }
+        if (!present && choice==NSAlertThirdButtonReturn) {
             NSURL *setup=[NSBundle.mainBundle URLForResource:@"安装本地PG200模型" withExtension:@"command"];
             if (setup) [NSWorkspace.sharedWorkspace openURL:setup];
         }
-        if (choice==NSAlertFirstButtonReturn) {
-            BOOL solo=installed && choices.indexOfSelectedItem==4;
+        if (choice==NSAlertFirstButtonReturn && choices.selectedItem.enabled) {
+            BOOL solo=(installed && choices.indexOfSelectedItem==4) || (!installed && choices.indexOfSelectedItem==3);
             BOOL useNova=solo || choices.indexOfSelectedItem==3;
             NSString *key=useNova ? @"nova" : choices.indexOfSelectedItem==0 ? @"wanxiang" : nil;
             if (key && ![RWModelStore prepareWithProgress:key]) { finished(); return; }
@@ -300,6 +357,16 @@ int main(int argc, const char **argv) {
             [[NSFileManager defaultManager] removeItemAtPath:temp error:nil];
             return result;
         }
+        if (argc==3 && !strcmp(argv[1],"--probe-ollama")) {
+            RWReranker *probe=[RWReranker new];
+            __block int result=-1;
+            [probe probe:@(argv[2]) completion:^(BOOL ok){ result=ok ? 0 : 1; }];
+            NSDate *limit=[NSDate dateWithTimeIntervalSinceNow:96];
+            while (result<0 && limit.timeIntervalSinceNow>0)
+                [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+            [probe close];
+            return result<0 ? 2 : result;
+        }
         if (argc==2 && !strcmp(argv[1],"--list-ollama-models")) {
             __block BOOL done=NO;
             __block BOOL success=NO;
@@ -348,6 +415,7 @@ int main(int argc, const char **argv) {
                 if ([senderPID isKindOfClass:NSNumber.class] && senderPID.intValue==NSProcessInfo.processInfo.processIdentifier) return;
                 NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
                 [defaults synchronize];
+                [RWModelRouter refreshLocalModels:defaults];
                 [RWOffline releaseIfRemoved];
                 [RWPG200 releaseRemovedModels];
                 [NSNotificationCenter.defaultCenter postNotificationName:RWModelSettingsChanged object:defaults];

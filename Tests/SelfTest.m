@@ -1,6 +1,7 @@
 // Exercises the same composition/event handler that InputMethodKit calls.
 // The host implements marked text, UTF-16 ranges and normal backspace delivery.
 #import "Session.h"
+#import "ModelRouter.h"
 #import "English.h"
 #import "Preferences.h"
 #import "Shortcuts.h"
@@ -696,6 +697,74 @@ static int preferencesTests(NSString *dir) {
     return 0;
 }
 
+static int routerTests(void) {
+    NSString *suite=[@"test.rimewhale.router." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [d setBool:NO forKey:RWModelStatsEnabled];
+    CHECK(![d boolForKey:RWAutoSelect]);
+    CHECK(![RWModelRouter choose:d localContext:@"汽车" sessionContext:@"汽车" cloudReady:YES]);
+    [d setBool:YES forKey:RWAutoSelect];
+    NSArray *options=@[@"PG200",@"Nova",RWPair];
+    CHECK([[RWModelRouter best:options defaults:d] isEqual:RWPair]);
+    for (int i=0;i<24;i++) {
+        [RWModelRouter record:@"PG200" hit:YES milliseconds:12 defaults:d];
+        [RWModelRouter record:@"Nova" hit:YES milliseconds:1200 defaults:d];
+    }
+    CHECK([[RWModelRouter best:options defaults:d] isEqual:@"PG200"]);
+    for (int i=0;i<24;i++) [RWModelRouter record:@"PG200" hit:NO milliseconds:12 defaults:d];
+    CHECK([[RWModelRouter best:options defaults:d] isEqual:@"Nova"]);
+    [RWModelRouter failed:@"Nova" defaults:d];
+    CHECK(![[RWModelRouter best:options defaults:d] isEqual:@"Nova"]);
+    [RWModelRouter check:@"example:1" digest:@"a" passed:YES defaults:d];
+    CHECK([[RWModelRouter checked:@"example:1" digest:@"a" defaults:d] boolValue]);
+    CHECK(![RWModelRouter checked:@"example:1" digest:@"b" defaults:d]);
+    [RWModelRouter check:@"example:1" digest:@"a" passed:NO defaults:d];
+    CHECK([[RWModelRouter checked:@"example:1" digest:@"a" defaults:d] isEqual:@NO]);
+    for (int i=0;i<80;i++) [RWModelRouter record:RWCloud hit:YES milliseconds:2 defaults:d];
+    CHECK([[d dictionaryForKey:RWRouteHistory][RWCloud][@"n"] intValue]==64);
+    CHECK(![[RWModelRouter choose:d localContext:@"汽车" sessionContext:@"汽车" cloudReady:YES] isEqual:RWCloud]);
+    RWSetJevProvider(d,RWJevTypeSafe);
+    CHECK(![[RWModelRouter choose:d localContext:@"汽车" sessionContext:@"" cloudReady:YES] isEqual:RWCloud]);
+    CHECK(![[RWModelRouter choose:d localContext:@"汽车" sessionContext:@"汽车" cloudReady:NO] isEqual:RWCloud]);
+    CHECK([[RWModelRouter choose:d localContext:@"汽车" sessionContext:@"汽车" cloudReady:YES] isEqual:RWCloud]);
+    NSDictionary *old=[d dictionaryForKey:RWRouteHistory];
+    [d setBool:YES forKey:@"privateMode"];
+    [RWModelRouter record:RWCloud hit:NO milliseconds:1 defaults:d];
+    CHECK([old isEqual:[d dictionaryForKey:RWRouteHistory]]);
+    CHECK(![RWModelRouter choose:d localContext:@"汽车" sessionContext:@"汽车" cloudReady:YES]);
+    [d setBool:NO forKey:@"privateMode"];
+    RWSetJevProvider(d,RWJevOff);
+    [d removeObjectForKey:RWRouteHistory];
+    if (RWPG200.installed) CHECK([RWPG200 passesInferenceCheck]);
+    if (RWNovaGPT2.installed) CHECK([RWNovaGPT2 passesInferenceCheck]);
+    if (RWPG200.installed && RWNovaGPT2.installed) {
+        RWTestHost *host=[RWTestHost new];
+        RWSession *s=[[RWSession alloc] initWithClient:(id)host learning:nil panel:nil defaults:d];
+        [host.document setString:@"课程同时涉及物理与化学"]; host.selectedRange=NSMakeRange(host.document.length,0);
+        type(s,host,@"lihua");
+        CHECK([s.automaticRoute isEqual:RWPair]);
+        NSDate *until=[NSDate dateWithTimeIntervalSinceNow:4];
+        while ((!s.pg200Finished || !s.novaFinished) && until.timeIntervalSinceNow>0)
+            [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.005]];
+        CHECK(s.pg200Finished && s.novaFinished && [s.choices.firstObject.text isEqual:@"理化"]);
+        CHECK(press(s,host,@" ",49,0) && [host.document hasSuffix:@"理化"]);
+        NSDictionary *history=[d dictionaryForKey:RWRouteHistory];
+        for (NSString *label in options) CHECK([history[label][@"hits"] intValue]==1 && [history[label][@"ms"] doubleValue]>0);
+        CHECK(![history.description containsString:@"理化"] && ![history.description containsString:@"lihua"]);
+        for (int i=0;i<20;i++) [RWModelRouter record:@"PG200" hit:YES milliseconds:1 defaults:d];
+        type(s,host,@"li"); CHECK([s.automaticRoute isEqual:@"PG200"]);
+        for (int i=0;i<30;i++) [RWModelRouter record:@"PG200" hit:NO milliseconds:1 defaults:d];
+        type(s,host,@"hua"); CHECK([s.automaticRoute isEqual:@"PG200"]);
+        [s cancel]; type(s,host,@"lihua"); CHECK(![s.automaticRoute isEqual:@"PG200"]);
+        [s cancel]; [d setBool:NO forKey:RWAutoSelect]; RWNotifySettings(d);
+        type(s,host,@"lihua"); CHECK(!s.automaticRoute);
+        [s cancel]; [s leave];
+    }
+    [d removePersistentDomainForName:suite];
+    puts("PASS: adaptive ranking, latency tie-break, capped history, real combined commits, per-word stability, cloud consent, private mode and model digest gates.");
+    return 0;
+}
+
 static int statsTests(NSString *dir) {
     CHECK(!setenv("RIMEWHALE_STATS_DIR",dir.fileSystemRepresentation,1));
     NSString *suite=[@"test.rimewhale.stats." stringByAppendingString:NSUUID.UUID.UUIDString];
@@ -733,6 +802,7 @@ int RWTests(NSString *dataDir) {
     NSString *dir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     CHECK([RWEngine startWithData:dataDir user:dir]);
     int result=statsTests(dir);
+    if (!result) result=routerTests();
     if (!result) result=preferencesTests(dir);
     if (!result) result=shiftTests();
     if (!result) result=glossTests();
@@ -942,6 +1012,7 @@ int RWOfflineSwitchTest(NSString *data, NSString *mode, NSString *legacy) {
             CHECK([fm removeItemAtURL:vocab error:nil] && [fixture writeToURL:vocab atomically:YES]);
             [d setBool:YES forKey:@"pg200Enabled"]; [d setBool:YES forKey:@"jevWithPG200"];
             CHECK([RWModelStore managedBytes:@"pg200"]==2*fixture.length);
+            CHECK(![RWPG200 passesInferenceCheck]);
             CHECK(![RWModelStore removeModel:@"pg200" defaults:d]);
             CHECK(![d boolForKey:@"pg200Enabled"] && ![d boolForKey:@"jevWithPG200"]);
             CHECK(![RWModelStore managedBytes:@"pg200"] && [[NSData dataWithContentsOfURL:other] isEqual:fixture]);

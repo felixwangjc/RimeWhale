@@ -24,7 +24,7 @@ RWMode RWModeForApplication(NSString *bundleID, NSUserDefaults *defaults);
 @property(readonly) BOOL traditional, privateMode;
 @property(readonly) NSArray<RWCandidate *> *choices;
 @property(readonly) NSString *suggestedWord, *generationStatus;
-@property(readonly) NSString *jevIssue;
+@property(readonly) NSString *jevIssue, *automaticRoute;
 @property(readonly) NSUInteger modelCandidateLimit;
 @property(readonly) BOOL pg200Finished, appleFinished, novaFinished, novaUnavailable;
 @property(readonly) RWPG200Result *pg200Result;
