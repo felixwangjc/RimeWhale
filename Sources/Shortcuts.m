@@ -1,4 +1,6 @@
 #import "Shortcuts.h"
+#import <Carbon/Carbon.h>
+#import <IOKit/hidsystem/IOLLEvent.h>
 
 static const NSEventModifierFlags mask = NSEventModifierFlagControl | NSEventModifierFlagOption |
     NSEventModifierFlagShift | NSEventModifierFlagCommand;
@@ -41,16 +43,36 @@ BOOL RWBindingMatches(NSDictionary *binding, NSInteger key, NSEventModifierFlags
 
 @implementation RWModifierTracker {
     NSEventModifierFlags _held, _peak;
+    BOOL _bothShifts;
+    NSTimeInterval _lastEventTime;
 }
-- (void)reset { _held=0; _peak=0; }
+- (void)reset { _held=0; _peak=0; _bothShifts=NO; _lastEventTime=0; }
 - (NSEventModifierFlags)consume:(NSEvent *)event {
     NSEventModifierFlags current=event.modifierFlags & mask;
+    // Ignore a delayed replay of the down event after a shifted character.
+    if (event.timestamp>0) {
+        if (event.type==NSEventTypeFlagsChanged && event.timestamp<_lastEventTime) return 0;
+        _lastEventTime=MAX(_lastEventTime,event.timestamp);
+    }
+    if (event.type!=NSEventTypeFlagsChanged) {
+        // A printable key or shortcut always disqualifies the pending tap.
+        _held=current; _peak=0;
+        if (!(current & NSEventModifierFlagShift)) _bothShifts=NO;
+        return 0;
+    }
     NSEventModifierFlags result=0;
-    if (event.type!=NSEventTypeFlagsChanged || (event.modifierFlags & NSEventModifierFlagFunction)) {
+    BOOL shiftKey=event.keyCode==kVK_Shift || event.keyCode==kVK_RightShift;
+    NSEventModifierFlags sides=event.modifierFlags & (NX_DEVICELSHIFTKEYMASK|NX_DEVICERSHIFTKEYMASK);
+    if (sides==(NX_DEVICELSHIFTKEYMASK|NX_DEVICERSHIFTKEYMASK)) _bothShifts=YES;
+    if ((event.modifierFlags & NSEventModifierFlagFunction) || _bothShifts) {
         _peak=0;
     } else if (!current) {
         result=_peak;
         _peak=0;
+    } else if (shiftKey && current==NSEventModifierFlagShift) {
+        // A new physical Shift down is authoritative even if the client omitted
+        // the previous key-up. Repeated reports of this down remain one tap.
+        _peak=current;
     } else if (!_held) {
         _peak=current;
     } else if ((_held & current)==_held && _peak==_held && current!=_held) {
@@ -58,6 +80,7 @@ BOOL RWBindingMatches(NSDictionary *binding, NSInteger key, NSEventModifierFlags
     } else if ((_held & current)!=current || current==_held) {
         _peak=0;
     }
+    if (!(current & NSEventModifierFlagShift)) _bothShifts=NO;
     _held=current;
     return result;
 }

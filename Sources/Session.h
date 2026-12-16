@@ -14,6 +14,7 @@ RWMode RWModeForApplication(NSString *bundleID, NSUserDefaults *defaults);
 - (BOOL)canPromoteCandidateAtIndex:(NSUInteger)index;
 - (void)finish;
 - (void)cancel;
+- (void)commitComposition;
 - (void)leave;
 - (void)setMode:(RWMode)mode;
 - (void)setTraditional:(BOOL)traditional;

@@ -46,10 +46,11 @@ static BOOL prepareInput(void) {
     return _session;
 }
 - (BOOL)handleEvent:(NSEvent *)event client:(id)sender {
-    return [[self sessionForClient:sender] handle:event];
+    return [[self sessionForClient:sender ?: self.client] handle:event];
 }
 - (void)deactivateServer:(id)sender { [_session leave]; _session=nil; [super deactivateServer:sender]; }
-- (void)commitComposition:(id)sender { [_session leave]; }
+// A host can request a commit without leaving this input session.
+- (void)commitComposition:(id)sender { [_session commitComposition]; }
 - (void)inputControllerWillClose { [_session leave]; _session=nil; [super inputControllerWillClose]; }
 - (NSUInteger)recognizedEvents:(id)sender { return NSEventMaskKeyDown | NSEventMaskFlagsChanged; }
 - (RWSession *)commandSession:(id)sender {

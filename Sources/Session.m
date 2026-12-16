@@ -48,7 +48,7 @@ static BOOL englishText(RWCandidate *item) {
     NSRect _lastCaret;
     RWModifierTracker *_modifierTracker;
     NSUInteger _lettersAfterCaret;
-    RWMode _previousChineseMode;
+    NSString *_returnModeKey;
     BOOL _promoted, _pg200Failed, _localLeads, _alternativeLeads, _hybrid;
     RWCandidate *_localChoice, *_alternativeChoice;
     RWPG200 *_pg200;
@@ -87,6 +87,7 @@ static BOOL englishText(RWCandidate *item) {
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(settingsChanged:) name:RWModelSettingsChanged object:defaults];
     NSString *app=[client bundleIdentifier] ?: @"unknown";
     _appKey=[@"mode." stringByAppendingString:app];
+    _returnModeKey=[@"returnMode." stringByAppendingString:app];
     _mode=RWModeForApplication(app,defaults);
     _traditional=[_defaults boolForKey:@"traditional"];
     _privateMode=[_defaults boolForKey:@"privateMode"];
@@ -114,9 +115,11 @@ static BOOL englishText(RWCandidate *item) {
     if (_typed.length) [_client setMarkedText:@"" selectionRange:NSMakeRange(0,0) replacementRange:activeRange()];
     [self reset]; [self forgetContext];
 }
-- (void)leave { [_modifierTracker reset]; [_jev clearCache]; [self confirmDeletion]; [self finish]; [self forgetContext]; _lastCaret=NSZeroRect; [_panel hide]; }
+- (void)leave { [_modifierTracker reset]; [self commitComposition]; }
+- (void)commitComposition { [_jev clearCache]; [self confirmDeletion]; [self finish]; [self forgetContext]; _lastCaret=NSZeroRect; [_panel hide]; }
 - (void)setMode:(RWMode)value {
-    if (_mode==RWAuto || _mode==RWChinese) _previousChineseMode=_mode;
+    // IMK may recreate the controller between the two halves of a round trip.
+    if (_mode==RWAuto || _mode==RWChinese) [_defaults setInteger:_mode forKey:_returnModeKey];
     [self finish]; [self forgetContext]; _mode=value;
     [_defaults setInteger:value forKey:_appKey];
 }
@@ -771,7 +774,8 @@ static BOOL englishText(RWCandidate *item) {
     if (language || punctuationKey) {
         if (!flagsChanged && event.isARepeat) return YES;
         if (language) {
-            [self setMode:_mode==RWEnglish ? _previousChineseMode : RWEnglish];
+            RWMode previous=[_defaults integerForKey:_returnModeKey]==RWChinese ? RWChinese : RWAuto;
+            [self setMode:_mode==RWEnglish ? previous : RWEnglish];
         } else {
             NSInteger punctuation=[_defaults integerForKey:@"punctuationMode"];
             BOOL usesChinese=punctuation==1 || (punctuation!=2 && _mode!=RWEnglishDirect && _mode!=RWEnglish && (!_afterEnglish || _mode==RWChinese));

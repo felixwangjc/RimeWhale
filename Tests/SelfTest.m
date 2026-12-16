@@ -548,6 +548,72 @@ static int englishLearningTests(NSString *dir) {
     return 0;
 }
 
+static int shiftTests(void) {
+    NSString *suite=[@"test.rimewhale.shift." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [d setInteger:5 forKey:@"languageShortcutV2"];
+    [d setBool:NO forKey:RWJevEnabled];
+    RWTestHost *h=[RWTestHost new];
+    RWSession *(^openSession)(void)=^{
+        return [[RWSession alloc] initWithClient:(id)h learning:nil panel:nil defaults:d];
+    };
+    RWSession *s=openSession();
+    NSEventModifierFlags shift=NSEventModifierFlagShift, command=NSEventModifierFlagCommand;
+    int failures=0;
+    for (NSNumber *start in @[@(RWChinese),@(RWAuto)]) {
+        RWMode origin=start.integerValue;
+        [s setMode:origin];
+        flags(s,56,shift); flags(s,56,shift); flags(s,56,0); flags(s,56,0);
+        if (s.mode!=RWEnglish) { fprintf(stderr,"FAIL: duplicate Shift down, mode %ld\n",(long)origin); failures++; }
+        [s setMode:origin];
+        flags(s,55,command); // client lost the Command release during a shortcut
+        flags(s,60,shift); flags(s,60,0);
+        if (s.mode!=RWEnglish) { fprintf(stderr,"FAIL: missed Command release, mode %ld\n",(long)origin); failures++; }
+        [s setMode:origin];
+        flags(s,56,shift); press(s,h,@"A",0,shift); [s cancel]; // Shift release lost
+        flags(s,56,shift); flags(s,56,0);
+        if (s.mode!=RWEnglish) { fprintf(stderr,"FAIL: missed Shift release, mode %ld\n",(long)origin); failures++; }
+        [s setMode:origin]; [s setMode:RWEnglish]; [s leave]; s=openSession();
+        CHECK(s.mode==RWEnglish);
+        flags(s,60,shift); flags(s,60,0);
+        if (s.mode!=origin) { fprintf(stderr,"FAIL: return after session recreation, mode %ld\n",(long)origin); failures++; }
+    }
+    CHECK(failures==0);
+    [s setMode:RWChinese];
+    flags(s,56,shift); [s leave]; flags(s,56,0); CHECK(s.mode==RWChinese);
+    flags(s,56,shift); flags(s,55,command|shift); flags(s,55,shift); flags(s,56,0);
+    CHECK(s.mode==RWChinese);
+    flags(s,56,shift|2); flags(s,60,shift|6); flags(s,56,shift|4); flags(s,60,0);
+    CHECK(s.mode==RWChinese);
+    flags(s,56,shift); press(s,h,@"A",0,shift); flags(s,56,0); [s cancel];
+    CHECK(s.mode==RWChinese);
+    // Two clients keep independent return modes, including after recreation.
+    flags(s,56,shift); flags(s,56,0); CHECK(s.mode==RWEnglish); [s leave];
+    h.bundleIdentifier=@"test.second"; s=openSession(); CHECK(s.mode==RWAuto);
+    flags(s,60,shift); flags(s,60,0); CHECK(s.mode==RWEnglish); [s leave];
+    h.bundleIdentifier=@"test.editor"; s=openSession();
+    flags(s,56,shift); flags(s,56,0); CHECK(s.mode==RWChinese); [s leave];
+    h.bundleIdentifier=@"test.second"; s=openSession();
+    flags(s,60,shift); flags(s,60,0); CHECK(s.mode==RWAuto);
+    for (NSUInteger i=0;i<500;i++) {
+        RWMode start=i%2 ? RWChinese : RWAuto;
+        [s setMode:start];
+        unsigned short key=i%3 ? 56 : 60;
+        flags(s,key,shift);
+        if (i%2) flags(s,key,shift);
+        if (i%5==0) [s commitComposition];
+        flags(s,key,0); CHECK(s.mode==RWEnglish);
+        flags(s,key,0); CHECK(s.mode==RWEnglish);
+        flags(s,key,shift); flags(s,key,0); CHECK(s.mode==start);
+    }
+    [d setInteger:4 forKey:@"languageShortcutV2"];
+    flags(s,56,shift); flags(s,56,0); CHECK(s.mode==RWChinese);
+    [s leave]; [d removePersistentDomainForName:suite];
+    puts("PASS: 1000 Shift transitions, app isolation, focus loss, chords, typing and disabled shortcut.");
+    puts("PASS: Shift duplicates, missed releases and session recreation.");
+    return 0;
+}
+
 static int preferencesTests(NSString *dir) {
     NSString *suite=[@"test.rimewhale.shortcuts." stringByAppendingString:NSUUID.UUID.UUIDString];
     NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
@@ -601,6 +667,7 @@ int RWTests(NSString *dataDir) {
     NSString *dir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     CHECK([RWEngine startWithData:dataDir user:dir]);
     int result=preferencesTests(dir);
+    if (!result) result=shiftTests();
     if (!result) result=glossTests();
     if (!result) result=sessionTests(dir);
     if (!result) result=adaptiveTests(dir);
@@ -991,6 +1058,16 @@ int RWNativeTest(RWLearning *learning) {
     for (NSUInteger i=0;i<input.length;i++) CHECK(sendKey([input substringWithRange:NSMakeRange(i,1)],0));
     CHECK(![session.choices.firstObject.text isEqual:@"自动"] && [[session.choices valueForKey:@"text"] indexOfObject:@"自动"]<5);
     puts("PASS: native NSTextView selection deletion demotes the committed word.");
+    [session cancel]; [editor setString:@""]; [editor setSelectedRange:NSMakeRange(0,0)];
+    [defaults setInteger:5 forKey:@"languageShortcutV2"];
+    [session setMode:RWChinese];
+    for (NSString *c in @[@"n",@"i",@"h",@"a",@"o"]) CHECK(sendKey(c,0));
+    flags(session,56,NSEventModifierFlagShift); [session commitComposition]; flags(session,56,0);
+    CHECK([editor.string isEqual:@"你好"] && !editor.hasMarkedText && session.mode==RWEnglish);
+    for (NSString *c in @[@"a",@"p",@"p"]) CHECK(sendKey(c,0));
+    flags(session,60,NSEventModifierFlagShift); flags(session,60,0);
+    CHECK([editor.string isEqual:@"你好app"] && !editor.hasMarkedText && session.mode==RWChinese);
+    puts("PASS: native marked text commits once across Shift transitions and a host commit.");
     [session cancel]; [session leave];
     [defaults removePersistentDomainForName:suite];
     puts("PASS: IMKServer created, NSTextView marked text, visible candidate panel and click-to-commit.");
