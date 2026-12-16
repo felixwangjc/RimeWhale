@@ -238,7 +238,7 @@ static void configureJev(RWJevProvider provider, NSString *issue, void (^finishe
     if (!_commandMenu) {
         _commandMenu=[[NSMenu alloc] initWithTitle:[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleName"]];
         _commandMenu.autoenablesItems=NO;
-        NSArray *titles=@[@"设置…",@"",@"中英自动",@"智能英文",@"英文直通",@"繁體輸出",@"暂停学习和模型建议",@"本地模型…",@"云端 Jev · TypeSafe 直连…",@"关闭云端建议"];
+        NSArray *titles=@[@"设置…",@"",RWModeName(RWAuto),RWModeName(RWEnglish),RWModeName(RWEnglishDirect),@"繁體輸出",@"暂停学习和模型建议",@"本地模型…",@"云端 Jev · TypeSafe 直连…",@"关闭云端建议"];
         SEL actions[]={@selector(showPreferences:),NULL,@selector(chooseAuto:),@selector(chooseEnglish:),@selector(chooseDirectEnglish:),@selector(chooseScript:),@selector(choosePrivate:),@selector(selectModel:),@selector(selectTypeSafe:),@selector(disableJev:)};
         for (NSUInteger i=0;i<titles.count;i++) {
             if (i==1 || i==5 || i==7) [_commandMenu addItem:NSMenuItem.separatorItem];

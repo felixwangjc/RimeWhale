@@ -76,9 +76,11 @@ static void flags(RWSession *session, unsigned short key, NSEventModifierFlags m
 }
 @interface RWGlossPanel : RWPanel
 @property NSArray *rows, *details;
+@property NSMutableArray<NSString *> *hints;
 @property(copy) void (^selectRow)(NSUInteger,BOOL);
 @end
 @implementation RWGlossPanel
+- (void)showModeHint:(NSString *)name caret:(NSRect)caret { [self.hints addObject:name]; }
 - (void)show:(NSArray *)words details:(NSArray *)details translations:(NSIndexSet *)translations
    highlight:(NSUInteger)highlight info:(NSString *)info caret:(NSRect)caret click:(void (^)(NSUInteger,BOOL))click {
     self.rows=words; self.details=details; self.selectRow=click;
@@ -89,7 +91,7 @@ static int glossTests(void) {
     NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
     [d setBool:YES forKey:@"privateMode"];
     RWTestHost *host=[RWTestHost new];
-    RWGlossPanel *panel=[RWGlossPanel new];
+    RWGlossPanel *panel=[RWGlossPanel new]; panel.hints=[NSMutableArray new];
     RWSession *s=[[RWSession alloc] initWithClient:(id)host learning:nil panel:panel defaults:d];
     [s setMode:RWEnglish];
     type(s,host,@"apple");
@@ -105,6 +107,7 @@ static int glossTests(void) {
     panel.selectRow(0,YES); CHECK([host.document isEqual:@"apple apple"]);
     [s setMode:RWAuto]; type(s,host,@"suanfa");
     CHECK([panel.details.firstObject isEqual:@"algorithm"]);
+    CHECK(([panel.hints isEqual:@[@"智能英文",@"中英自动"]])); // Reselecting Auto is silent.
     CHECK(press(s,host,@"\r",36,NSEventModifierFlagOption) && [host.document hasSuffix:@"applealgorithm"]);
     type(s,host,@"zidong"); CHECK(press(s,host,@" ",49,0) && [host.document hasSuffix:@"自动"]);
     [s leave]; [d removePersistentDomainForName:suite];
@@ -1197,6 +1200,8 @@ int RWEvaluate(NSString *dataDir,NSString *file,NSString *model,BOOL offline,BOO
 // NSTextView supplies the marked text and caret behavior of a native Cocoa editor.
 @interface RWNativeEditor : NSTextView
 @property BOOL suppressCaret;
+@property NSRect caret, fallbackRect;
+@property NSUInteger lastCaretIndex;
 @end
 @implementation RWNativeEditor
 - (NSInteger)length { return (NSInteger)self.string.length; }
@@ -1204,14 +1209,29 @@ int RWEvaluate(NSString *dataDir,NSString *file,NSString *model,BOOL offline,BOO
 - (void)setMarkedText:(id)text selectionRange:(NSRange)selection replacementRange:(NSRange)replacement {
     [self setMarkedText:text selectedRange:selection replacementRange:replacement];
 }
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actualRange {
+    if (actualRange) *actualRange=range;
+    return self.fallbackRect;
+}
 - (NSDictionary *)attributesForCharacterIndex:(NSUInteger)index lineHeightRectangle:(NSRect *)rect {
-    if (rect) *rect=self.suppressCaret ? NSZeroRect : NSMakeRect(120,300,1,18);
+    self.lastCaretIndex=index;
+    if (rect) *rect=self.suppressCaret ? NSZeroRect : self.caret;
     return @{};
 }
 @end
 
+static NSPanel *visibleModeHint(NSString *name) {
+    for (NSWindow *w in NSApp.windows) {
+        if (!w.isVisible || ![w.identifier isEqual:@"RimeWhaleModeHint"]) continue;
+        for (NSView *v in w.contentView.subviews)
+            if ([v isKindOfClass:NSTextField.class] && [[(NSTextField *)v stringValue] isEqual:name]) return (NSPanel *)w;
+    }
+    return nil;
+}
+
 int RWNativeTest(RWLearning *learning) {
     RWNativeEditor *editor=[[RWNativeEditor alloc] initWithFrame:NSMakeRect(0,0,480,200)];
+    editor.caret=NSMakeRect(120,300,1,18);
     NSString *suite=[@"test.rimewhale.native." stringByAppendingString:NSUUID.UUID.UUIDString];
     NSUserDefaults *defaults=[[NSUserDefaults alloc] initWithSuiteName:suite];
     [defaults setBool:NO forKey:RWJevEnabled];
@@ -1292,7 +1312,35 @@ int RWNativeTest(RWLearning *learning) {
     flags(session,56,NSEventModifierFlagControl); flags(session,62,0);
     CHECK(session.mode==RWEnglish);
     puts("PASS: native auto vs smart English spacing, punctuation, direct mode and Ctrl+Shift return.");
-    [session cancel]; [session leave];
+    editor.suppressCaret=NO;
+    NSRect screen=NSScreen.mainScreen.visibleFrame;
+    editor.caret=NSMakeRect(floor(NSMidX(screen)),floor(NSMidY(screen)),1,18);
+    NSWindow *keyWindow=NSApp.keyWindow;
+    NSString *before=editor.string.copy;
+    flags(session,56,NSEventModifierFlagShift); flags(session,56,0);
+    CHECK(editor.selectedRange.location>0 && editor.lastCaretIndex==0);
+    NSPanel *hint=visibleModeHint(@"中英自动");
+    CHECK(hint && hint.ignoresMouseEvents && !hint.isKeyWindow && NSApp.keyWindow==keyWindow);
+    CHECK(NSMinX(hint.frame)==NSMinX(editor.caret) && NSMaxY(hint.frame)==NSMinY(editor.caret)-4);
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.4]];
+    editor.caret=NSMakeRect(NSMaxX(screen)-2,NSMinY(screen)+1,1,18);
+    flags(session,59,NSEventModifierFlagControl); flags(session,56,RWDirectTap);
+    flags(session,56,NSEventModifierFlagControl); flags(session,59,0);
+    CHECK(visibleModeHint(@"英文直通")==hint && !visibleModeHint(@"中英自动"));
+    CHECK(NSContainsRect(screen,hint.frame) && NSMinY(hint.frame)>=NSMaxY(editor.caret));
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.55]];
+    CHECK(hint.isVisible && [before isEqual:editor.string]);
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.48]];
+    CHECK(!hint.isVisible);
+    [session setMode:RWEnglishDirect]; CHECK(!hint.isVisible);
+    editor.suppressCaret=YES;
+    [session setMode:RWEnglish];
+    CHECK(visibleModeHint(@"智能英文")==hint && NSMinY(hint.frame)>=NSMaxY(editor.caret));
+    CHECK(sendKey(@"a",0) && !hint.isVisible && panel.isVisible);
+    [session cancel]; editor.fallbackRect=NSMakeRect(floor(NSMidX(screen)),floor(NSMidY(screen)),1,18);
+    [session setMode:RWAuto]; CHECK(hint.isVisible && NSMinX(hint.frame)==NSMinX(editor.fallbackRect));
+    [session leave]; CHECK(!hint.isVisible);
+    puts("PASS: three nonactivating mode hints, caret fallback, screen edges, rapid switches, timeout, candidates and focus loss.");
     [defaults removePersistentDomainForName:suite];
     NSArray *sample=@[@"把",@"瘪",@"焱",@"劓",@"瘩",@"混",@"候选词",@"Apple",@"第九"];
     for (NSUInteger focus=0; focus<sample.count; focus+=4) {

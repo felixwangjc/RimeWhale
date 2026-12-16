@@ -4,4 +4,6 @@
    highlight:(NSUInteger)highlight info:(NSString *)info
        caret:(NSRect)caret click:(void (^)(NSUInteger, BOOL))click;
 - (void)hide;
+- (void)showModeHint:(NSString *)name caret:(NSRect)caret;
+- (void)hideModeHint;
 @end

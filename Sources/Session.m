@@ -12,6 +12,14 @@
 
 typedef NS_ENUM(NSUInteger, RWSelection) { RWAutomatic, RWDeliberate, RWRaw };
 
+NSString *RWModeName(RWMode mode) {
+    switch (mode) {
+        case RWEnglish: return @"智能英文";
+        case RWEnglishDirect: return @"英文直通";
+        default: return @"中英自动";
+    }
+}
+
 RWMode RWModeForApplication(NSString *bundleID, NSUserDefaults *defaults) {
     NSNumber *saved=[defaults objectForKey:[@"mode." stringByAppendingString:bundleID ?: @"unknown"]];
     if (saved) {
@@ -135,14 +143,20 @@ static BOOL englishText(RWCandidate *item) {
     if (_typed.length) [_client setMarkedText:@"" selectionRange:NSMakeRange(0,0) replacementRange:activeRange()];
     [self reset]; [self forgetContext];
 }
-- (void)leave { [_modifierTracker reset]; [self commitComposition]; }
+- (void)leave { [_modifierTracker reset]; [_panel hideModeHint]; [self commitComposition]; }
 - (void)commitComposition { [_jev clearCache]; [self confirmDeletion]; [self finish]; [self forgetContext]; _lastCaret=NSZeroRect; [_panel hide]; }
 - (void)setMode:(RWMode)value {
     // IMK may recreate the controller between the two halves of a round trip.
     if (value!=RWEnglish && value!=RWEnglishDirect) value=RWAuto;
+    BOOL changed=value!=_mode;
     if (value==RWEnglishDirect && _mode!=RWEnglishDirect) [_defaults setInteger:_mode forKey:_returnModeKey];
     [self finish]; [self forgetContext]; _mode=value;
     [_defaults setInteger:value forKey:_appKey];
+    if (changed && _panel && !IsSecureEventInputEnabled()) {
+        // Finishing a composition can move the insertion point.
+        [self updateModeHintCaret];
+        [_panel showModeHint:RWModeName(_mode) caret:validCaret(_lastCaret) ? _lastCaret : NSZeroRect];
+    }
 }
 - (void)setTraditional:(BOOL)value {
     [self finish]; [self forgetContext]; _traditional=value; [_engine setTraditional:value];
@@ -166,6 +180,22 @@ static BOOL englishText(RWCandidate *item) {
 - (BOOL)novaUnavailable { return _novaFailed; }
 - (NSString *)jevIssue { return _jev.lastIssue; }
 - (NSString *)suggestedWord { return _modelIndex>=0 && (NSUInteger)_modelIndex<_choices.count ? _choices[(NSUInteger)_modelIndex].text : nil; }
+- (void)updateModeHintCaret {
+    // IMK indexes are relative to the inline session. Without marked
+    // text, zero requests the current selection even in a long document.
+    @try {
+        NSRect rect=NSZeroRect;
+        [_client attributesForCharacterIndex:0 lineHeightRectangle:&rect];
+        if (validCaret(rect)) { _lastCaret=rect; return; }
+    } @catch (NSException *ex) {}
+    @try {
+        NSRange selection=[_client selectedRange];
+        if (selection.location!=NSNotFound) {
+            NSRect rect=[_client firstRectForCharacterRange:NSMakeRange(selection.location,0) actualRange:NULL];
+            if (validCaret(rect)) _lastCaret=rect;
+        }
+    } @catch (NSException *ex) {}
+}
 - (void)updateCaret {
     if (!_panel) return;
     @try {
@@ -872,7 +902,7 @@ static BOOL englishText(RWCandidate *item) {
     }
 }
 - (BOOL)handle:(NSEvent *)event {
-    if (IsSecureEventInputEnabled()) { [_modifierTracker reset]; [self cancel]; return NO; }
+    if (IsSecureEventInputEnabled()) { [_modifierTracker reset]; [_panel hideModeHint]; [self cancel]; return NO; }
     BOOL flagsChanged=event.type==NSEventTypeFlagsChanged;
     if (!flagsChanged && event.type!=NSEventTypeKeyDown) return NO;
     NSEventModifierFlags tap=[_modifierTracker consume:event];

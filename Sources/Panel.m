@@ -8,9 +8,82 @@
 - (NSView *)hitTest:(NSPoint)point { return nil; }
 @end
 
+static NSPanel *makePanel(void) {
+    NSPanel *panel=[[NSPanel alloc] initWithContentRect:NSZeroRect
+        styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
+    panel.opaque=NO; panel.backgroundColor=NSColor.clearColor; panel.hasShadow=YES;
+    panel.level=NSPopUpMenuWindowLevel;
+    panel.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorFullScreenAuxiliary|NSWindowCollectionBehaviorTransient;
+    return panel;
+}
+
+static NSRect visibleFrameForCaret(NSRect *caret) {
+    if (NSEqualRects(*caret,NSZeroRect)) {
+        NSPoint mouse=NSEvent.mouseLocation;
+        *caret=NSMakeRect(mouse.x,mouse.y,1,16);
+    }
+    for (NSScreen *screen in NSScreen.screens)
+        if (NSPointInRect(caret->origin,screen.frame)) return screen.visibleFrame;
+    NSScreen *fallback=NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+    return fallback ? fallback.visibleFrame : NSZeroRect;
+}
+
+static NSRect anchoredFrame(NSRect caret, NSRect visible, CGFloat width, CGFloat height) {
+    CGFloat x=NSMinX(caret), y=NSMinY(caret)-height-4;
+    if (y<NSMinY(visible)) y=NSMaxY(caret)+4;
+    x=MAX(NSMinX(visible),MIN(x,NSMaxX(visible)-width));
+    y=MAX(NSMinY(visible),MIN(y,NSMaxY(visible)-height));
+    return NSMakeRect(x,y,width,height);
+}
+
+static NSVisualEffectView *popover(CGFloat width, CGFloat height) {
+    NSVisualEffectView *view=[[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0,0,width,height)];
+    view.material=NSVisualEffectMaterialPopover; view.state=NSVisualEffectStateActive;
+    view.wantsLayer=YES; view.layer.cornerRadius=10; view.layer.masksToBounds=YES;
+    return view;
+}
+
 @implementation RWPanel {
-    NSPanel *_window;
+    NSPanel *_window, *_modeHint;
+    NSTimer *_hintTimer;
     void (^_click)(NSUInteger, BOOL);
+}
+- (void)hideModeHint {
+    if (!_hintTimer) return;
+    [_hintTimer invalidate]; _hintTimer=nil;
+    [_modeHint orderOut:nil];
+}
+- (void)showModeHint:(NSString *)name caret:(NSRect)caret {
+    NSRect visible=visibleFrameForCaret(&caret);
+    if (NSIsEmptyRect(visible)) { [self hideModeHint]; return; }
+    if (!_modeHint) {
+        _modeHint=makePanel();
+        _modeHint.identifier=@"RimeWhaleModeHint";
+        _modeHint.ignoresMouseEvents=YES;
+        _modeHint.hidesOnDeactivate=NO;
+        _modeHint.animationBehavior=NSWindowAnimationBehaviorNone;
+    }
+    NSTextField *label=[NSTextField labelWithString:name];
+    label.font=[NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+    [label sizeToFit];
+    CGFloat width=ceil(NSWidth(label.frame))+44, height=32;
+    NSVisualEffectView *view=popover(width,height);
+    NSImageView *check=[NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"checkmark.circle.fill" accessibilityDescription:nil]];
+    check.contentTintColor=NSColor.controlAccentColor;
+    check.frame=NSMakeRect(10,8,16,16);
+    [label setFrameOrigin:NSMakePoint(31,floor((height-NSHeight(label.frame))/2))];
+    [view addSubview:check]; [view addSubview:label];
+    _modeHint.contentView=view;
+    [_modeHint setFrame:anchoredFrame(caret,visible,width,height) display:YES];
+    [_modeHint orderFrontRegardless];
+
+    // Restart the lifetime on rapid switches, independently of the candidate window.
+    [_hintTimer invalidate];
+    __weak RWPanel *owner=self;
+    _hintTimer=[NSTimer timerWithTimeInterval:0.85 repeats:NO block:^(NSTimer *timer) {
+        [owner hideModeHint];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:_hintTimer forMode:NSRunLoopCommonModes];
 }
 - (void)openSettings:(id)sender { RWOpenSettings(); }
 - (void)hide { [_window orderOut:nil]; _click=nil; }
@@ -20,21 +93,10 @@
    highlight:(NSUInteger)highlight info:(NSString *)info
        caret:(NSRect)caret click:(void (^)(NSUInteger, BOOL))click {
     if (!words.count) { [self hide]; return; }
-    if (!_window) {
-        _window=[[NSPanel alloc] initWithContentRect:NSZeroRect styleMask:NSWindowStyleMaskBorderless|NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
-        _window.opaque=NO; _window.backgroundColor=NSColor.clearColor; _window.hasShadow=YES;
-        _window.level=NSPopUpMenuWindowLevel;
-        _window.collectionBehavior=NSWindowCollectionBehaviorCanJoinAllSpaces|NSWindowCollectionBehaviorFullScreenAuxiliary|NSWindowCollectionBehaviorTransient;
-    }
-    if (NSEqualRects(caret,NSZeroRect)) {
-        NSPoint mouse=NSEvent.mouseLocation;
-        caret=NSMakeRect(mouse.x,mouse.y,1,16);
-    }
-    NSScreen *screen=NSScreen.mainScreen ?: NSScreen.screens.firstObject;
-    for (NSScreen *s in NSScreen.screens) if (NSPointInRect(caret.origin,s.frame)) { screen=s; break; }
-    if (!screen) { [self hide]; return; }
-    NSRect visible=screen.visibleFrame;
-    if (visible.size.width<=0 || visible.size.height<=0) { [self hide]; return; }
+    [self hideModeHint];
+    NSRect visible=visibleFrameForCaret(&caret);
+    if (NSIsEmptyRect(visible)) { [self hide]; return; }
+    if (!_window) _window=makePanel();
     NSFont *headerFont=[NSFont systemFontOfSize:12], *wordFont=[NSFont systemFontOfSize:16];
     NSFont *numberFont=[NSFont monospacedDigitSystemFontOfSize:16 weight:NSFontWeightRegular];
     CGFloat desired=MAX(205,ceil([info sizeWithAttributes:@{NSFontAttributeName:headerFont}].width)+55);
@@ -46,13 +108,7 @@
     desired=MAX(desired,column+detailWidth+32);
     CGFloat width=MIN(MIN(520,desired),visible.size.width);
     CGFloat height=38+words.count*28;
-    CGFloat x=NSMinX(caret), y=NSMinY(caret)-height-4;
-    if (y<NSMinY(visible)) y=NSMaxY(caret)+4;
-    x=MAX(NSMinX(visible),MIN(x,NSMaxX(visible)-width));
-    y=MAX(NSMinY(visible),MIN(y,NSMaxY(visible)-height));
-    NSVisualEffectView *view=[[NSVisualEffectView alloc] initWithFrame:NSMakeRect(0,0,width,height)];
-    view.material=NSVisualEffectMaterialPopover; view.state=NSVisualEffectStateActive;
-    view.wantsLayer=YES; view.layer.cornerRadius=10; view.layer.masksToBounds=YES;
+    NSVisualEffectView *view=popover(width,height);
     NSTextField *label=[NSTextField labelWithString:info];
     label.font=headerFont; label.textColor=NSColor.secondaryLabelColor;
     label.frame=NSMakeRect(12,height-25,width-50,18); label.lineBreakMode=NSLineBreakByTruncatingTail;
@@ -92,7 +148,7 @@
         }
     }
     _click=[click copy]; _window.contentView=view;
-    [_window setFrame:NSMakeRect(x,y,width,height) display:YES];
+    [_window setFrame:anchoredFrame(caret,visible,width,height) display:YES];
     [_window orderFrontRegardless];
 }
 @end

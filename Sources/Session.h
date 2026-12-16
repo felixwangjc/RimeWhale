@@ -4,6 +4,7 @@
 #import "Panel.h"
 // Persisted per application. Value 1 belonged to the former Chinese-only mode.
 typedef NS_ENUM(NSInteger, RWMode) { RWAuto = 0, RWEnglish = 3, RWEnglishDirect = 2 };
+NSString *RWModeName(RWMode mode);
 RWMode RWModeForApplication(NSString *bundleID, NSUserDefaults *defaults);
 @class RWJev, RWPG200Result;
 @interface RWSession : NSObject
