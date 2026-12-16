@@ -20,12 +20,11 @@ NSUInteger RWPG200CandidateLimit(NSString *code, NSString *preedit) {
 }
 
 @implementation RWPG200Result
-- (instancetype)init { if ((self=[super init])) _index=NSNotFound; return self; }
+- (instancetype)init { if ((self=[super init])) _prediction=_index=NSNotFound; return self; }
 @end
 
 static NSURL *modelFile(NSString *name) {
-    NSURL *support=[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject;
-    return [[support URLByAppendingPathComponent:@"RimeWhale/Models/PG200-92cf378"] URLByAppendingPathComponent:name];
+    return [RWModelStore.pgDirectory URLByAppendingPathComponent:name];
 }
 static BOOL matchesDigest(NSData *data, NSString *expected) {
     if (!data || data.length>UINT32_MAX) return NO;
@@ -177,6 +176,7 @@ static double logPartition(const float *logits,int n) {
         if (combined>best) { second=best; best=combined; winner=(NSInteger)i; }
         else second=fmax(second,combined);
     }
+    if (isfinite(best) && isfinite(second)) result.prediction=winner;
     if (winner && isfinite(best) && isfinite(second)) {
         result.index=winner; result.margin=best-scores[0]; result.lead=best-second;
         result.promote=result.margin>=(_nova ? 1.5 : 2.5) && result.lead>=1.5;
@@ -188,6 +188,24 @@ static double logPartition(const float *logits,int n) {
 @implementation RWPG200 {
     NSBlockOperation *_pending;
 }
+static RWPG200Model *models[2];
+static NSTimeInterval retryAfter[2];
+static NSOperationQueue *modelQueue(void) {
+    static NSOperationQueue *queue;
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        queue=[NSOperationQueue new]; queue.name=@"RimeWhale.PG200"; queue.maxConcurrentOperationCount=1;
+        queue.qualityOfService=NSQualityOfServiceUserInitiated;
+    });
+    return queue;
+}
++ (void)releaseRemovedModels {
+    BOOL pg=![RWPG200 installed], nova=![RWNovaGPT2 installed];
+    [modelQueue() addOperationWithBlock:^{
+        if (pg || !models[0]) { models[0]=nil; retryAfter[0]=0; }
+        if (nova || !models[1]) { models[1]=nil; retryAfter[1]=0; }
+    }];
+}
 + (BOOL)installed {
     return [NSFileManager.defaultManager fileExistsAtPath:modelFile(@"pg200.gguf").path] &&
         [NSFileManager.defaultManager fileExistsAtPath:modelFile(@"pg200.vocab.txt").path];
@@ -196,29 +214,24 @@ static double logPartition(const float *logits,int n) {
 - (void)dealloc { [_pending cancel]; }
 - (void)request:(NSArray<NSString *> *)words context:(NSString *)context traditional:(BOOL)traditional completion:(void (^)(RWPG200Result *))completion {
     [self cancel];
-    static NSOperationQueue *queue;
-    static dispatch_once_t once;
-    dispatch_once(&once,^{
-        queue=[NSOperationQueue new]; queue.name=@"RimeWhale.PG200"; queue.maxConcurrentOperationCount=1;
-        queue.qualityOfService=NSQualityOfServiceUserInitiated;
-    });
     NSBlockOperation *op=[NSBlockOperation new]; _pending=op;
     __weak NSBlockOperation *weakOp=op;
     BOOL nova=[self isKindOfClass:RWNovaGPT2.class];
+    RWModelStats *stats=self.stats;
     [op addExecutionBlock:^{
         NSBlockOperation *job=weakOp;
         if (!job || job.cancelled) return;
-        static RWPG200Model *models[2];
-        static NSTimeInterval retryAfter[2];
         NSTimeInterval now=NSProcessInfo.processInfo.systemUptime;
+        RWModelCall *call=(models[nova] || now>=retryAfter[nova]) ? [stats begin:nova ? @"Nova" : @"PG200"] : nil;
         if (!models[nova] && now>=retryAfter[nova]) {
             models[nova]=[[RWPG200Model alloc] initWithNova:nova];
             retryAfter[nova]=now+5;
         }
         RWPG200Result *result=[models[nova] score:words context:context traditional:traditional operation:job];
+        if (job.cancelled) [call cancel]; else [call finish:result!=nil];
         dispatch_async(dispatch_get_main_queue(),^{ if (!job.cancelled) completion(result); });
     }];
-    [queue addOperation:op];
+    [modelQueue() addOperation:op];
 }
 @end
 

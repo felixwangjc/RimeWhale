@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory() as temp:
 for mode in ("wanxiang", "nova", "both"):
     with tempfile.TemporaryDirectory() as temp:
         stage = Path(temp)
-        env = dict(os.environ, RIMEWHALE_MODEL_DIR=str(stage / "cache"))
+        env = dict(os.environ, RIMEWHALE_MODEL_DIR=str(stage / "cache"), RIMEWHALE_TEST_REMOVE="1")
         legacy = stage / "legacy"
         (legacy / "Rime").mkdir(parents=True)
         for key, spec in specs.items():

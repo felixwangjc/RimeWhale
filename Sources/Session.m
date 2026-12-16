@@ -44,7 +44,7 @@ static BOOL englishText(RWCandidate *item) {
 @implementation RWSession {
     id<IMKTextInput> _client;
     RWEngine *_engine, *_probeEngine;
-    BOOL _reloadEngine, _dictionaryOnly;
+    BOOL _reloadEngine, _dictionaryOnly, _lastKeyWasDigit;
     NSRect _lastCaret;
     RWModifierTracker *_modifierTracker;
     NSUInteger _lettersAfterCaret;
@@ -60,6 +60,7 @@ static BOOL englishText(RWCandidate *item) {
     RWPanel *_panel;
     RWReranker *_model;
     RWJev *_jev;
+    RWModelStats *_stats;
     RWRepair *_recent, *_replacement;
     NSMutableArray<RWRepair *> *_history;
     RWPendingDeletion *_pendingDeletion;
@@ -91,13 +92,22 @@ static BOOL englishText(RWCandidate *item) {
     _mode=RWModeForApplication(app,defaults);
     _traditional=[_defaults boolForKey:@"traditional"];
     _privateMode=[_defaults boolForKey:@"privateMode"];
+    [self configureStats];
     _localPairWithPG=([_defaults boolForKey:@"appleModelEnabled"] || ([_defaults boolForKey:@"novaEnabled"] && ![_defaults boolForKey:@"novaOnly"])) && [RWPG200 installed];
     [_engine setTraditional:_traditional];
     _typed=@""; _localContext=nil; _context=@""; _nextLocation=NSNotFound; _modelIndex=-1;
     return self;
 }
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; [_model close]; [_jev close]; }
+- (void)configureStats {
+    BOOL enabled=!_privateMode && [_defaults boolForKey:RWModelStatsEnabled];
+    if (enabled==(_stats!=nil)) return;
+    [_stats stop];
+    _stats=enabled ? [RWModelStats new] : nil;
+    _pg200.stats=_nova.stats=_model.stats=_jev.stats=_stats;
+}
 - (void)invalidateGeneration {
+    [_stats reset];
     _revision++;
     _novaFinished=NO; _novaFailed=NO; _generationStatus=nil; _generatedChoice=nil; _translation=NO; _appleFallback=NO; _appleFinished=NO;
 }
@@ -105,8 +115,10 @@ static BOOL englishText(RWCandidate *item) {
     [self invalidateGeneration];
     [_engine clear]; [_pg200 cancel]; [_nova cancel]; [_model cancel]; [_jev cancel]; [_panel hide]; _typed=@""; _lettersAfterCaret=0; _choices=@[];
     _focus=0; _promoted=NO; _modelIndex=-1; _pg200Result=nil; _pg200Finished=NO; _pg200Failed=NO; _localContext=nil; _partial=NO; _replacement=nil;
+    [self reloadIfNeeded];
 }
 - (void)forgetContext {
+    _lastKeyWasDigit=NO;
     [self verifyRetainedWords]; [_newlySavedWords removeAllObjects]; _englishBoost=NO;
     _pendingDeletion=nil; [_history removeAllObjects];
     _recent=nil; _replacement=nil; _englishBoost=NO; _afterEnglish=NO; _cue=nil; _localContext=nil; _context=@""; _nextLocation=NSNotFound;
@@ -135,7 +147,9 @@ static BOOL englishText(RWCandidate *item) {
 }
 - (void)settingsChanged:(NSNotification *)notification {
     _reloadEngine=YES;
+    if (!_typed.length) [self reloadIfNeeded];
     _privateMode=[_defaults boolForKey:@"privateMode"];
+    [self configureStats];
     _localPairWithPG=([_defaults boolForKey:@"appleModelEnabled"] || ([_defaults boolForKey:@"novaEnabled"] && ![_defaults boolForKey:@"novaOnly"])) && [RWPG200 installed];
     [self modelChanged];
 }
@@ -283,6 +297,16 @@ static BOOL englishText(RWCandidate *item) {
     NSString *right=[self convertPinyinPart:[_typed substringFromIndex:NSMaxRange(span)]];
     return left && right ? [NSString stringWithFormat:@"%@%@%@",left,[_typed substringWithRange:span],right] : nil;
 }
+- (void)rankOffline:(NSArray *)words context:(NSString *)context baseline:(NSArray *)base {
+    RWOffline *offline=[RWOffline installedModel];
+    if (!offline) return;
+    RWModelCall *call=[_stats begin:@"万象"];
+    NSInteger prediction=NSNotFound;
+    NSInteger n=[offline suggestion:words context:context traditional:_traditional prediction:&prediction];
+    [call finish:YES];
+    [_stats predict:@"万象" index:prediction choices:words];
+    [self applyIndex:n baseline:base alternative:NO mayLead:NO];
+}
 - (void)refresh {
     [self invalidateGeneration];
     _localChoice=nil; _alternativeChoice=nil; _localLeads=NO; _alternativeLeads=NO; _hybrid=NO;
@@ -361,6 +385,7 @@ static BOOL englishText(RWCandidate *item) {
             } completion:^(NSInteger n){
                 RWSession *s=weakSelf;
                 if (!s || s->_focus) return;
+                if (!s->_jev.cached) [s->_stats predict:@"TypeSafe Jev" index:n choices:standard];
                 BOOL lead=RWJevAutoFirst(s->_defaults) && RWJevShouldPromote(n,s->_jev.confidence,s->_jev.probability);
                 [s applyIndex:n baseline:base alternative:YES mayLead:lead]; [s display];
             }];
@@ -375,7 +400,9 @@ static BOOL englishText(RWCandidate *item) {
                 if (!s || s->_privateMode || IsSecureEventInputEnabled() || s->_focus) return;
                 s->_pg200Finished=YES; s->_pg200Result=result;
                 if (!result) { s->_pg200Failed=YES; [s display]; return; }
-                if (result.index==NSNotFound || ![s markedTextFollowsContext:localContext]) return;
+                if (![s markedTextFollowsContext:localContext]) return;
+                [s->_stats predict:@"PG200" index:result.prediction choices:readings];
+                if (result.index==NSNotFound) return;
                 [s applyIndex:result.index baseline:base alternative:NO mayLead:result.promote && RWPG200AutoFirst(s->_defaults)];
                 [s display];
             }];
@@ -386,26 +413,27 @@ static BOOL englishText(RWCandidate *item) {
                 RWSession *s=weakSelf;
                 if (!s || s->_privateMode || IsSecureEventInputEnabled() || s->_focus) return;
                 s->_novaFinished=YES; s->_novaFailed=result==nil;
-                if (result && [s markedTextFollowsContext:localContext])
+                if (result && [s markedTextFollowsContext:localContext]) {
+                    [s->_stats predict:@"Nova" index:result.prediction choices:words];
                     [s applyIndex:result.index baseline:base alternative:YES mayLead:result.promote && RWPG200AutoFirst(s->_defaults)];
+                }
                 [s display];
             }];
         }
         if ((!native || apple) && provider==RWJevOff && model.length && standard.count) {
             NSString *context=apple ? localContext : _context;
             if (apple && !native) {
-                RWOffline *offline=[RWOffline installedModel];
-                if (offline) [self applyIndex:[offline suggestion:standard context:context traditional:_traditional] baseline:base alternative:NO mayLead:NO];
+                [self rankOffline:standard context:context baseline:base];
             }
             [_model request:standard code:_typed context:context model:model completion:^(NSInteger n){
                 RWSession *s=weakSelf;
                 if (!s || s->_privateMode || IsSecureEventInputEnabled() || s->_focus || ![s markedTextFollowsContext:context]) return;
+                if (s->_stats) [s->_stats predict:apple ? @"Apple" : RWOllamaLabel(model) index:n choices:standard];
                 s->_appleFinished=apple; s->_appleFallback=apple && s->_model.rankUnavailable;
                 [s applyIndex:n baseline:base alternative:apple mayLead:NO]; [s display];
             }];
         } else if (![_defaults boolForKey:@"dictionaryOnly"] && !_novaMode && !native && provider==RWJevOff && !model.length && localContext.length) {
-            RWOffline *offline=[RWOffline installedModel];
-            if (offline) [self applyIndex:[offline suggestion:standard context:localContext traditional:_traditional] baseline:base alternative:NO mayLead:NO];
+            [self rankOffline:standard context:localContext baseline:base];
         }
     }
     // Only generate automatically when the dictionary covers a prefix of a long reading.
@@ -550,6 +578,7 @@ static BOOL englishText(RWCandidate *item) {
     RWRepair *repair=_replacement;
     BOOL verifiedRepair=repair && [repair readyAt:NSMakeRange(start,0)];
     [_client insertText:output replacementRange:activeRange()];
+    if (_stats && selection!=RWRaw && !assembled && !IsSecureEventInputEnabled()) [_stats commit:word];
     [self reset];
     NSRange after=[_client selectedRange];
     _nextLocation=after.location;
@@ -606,7 +635,7 @@ static BOOL englishText(RWCandidate *item) {
     for (NSUInteger i=0; _typed.length && _choices.count && i<32; i++) [self pick:0 selection:RWAutomatic];
     if (_typed.length) [self commitText:preview english:NO selection:RWRaw];
 }
-- (void)beginWord {
+- (void)reloadIfNeeded {
     if (_reloadEngine) {
         // Apply a newly downloaded grammar only between compositions.
         BOOL dictionaryOnly=[_defaults boolForKey:@"dictionaryOnly"];
@@ -616,6 +645,9 @@ static BOOL englishText(RWCandidate *item) {
             [_engine setTraditional:_traditional];
         }
     }
+}
+- (void)beginWord {
+    [self reloadIfNeeded];
     [self updateCaret];
     [self verifyRetainedWords];
     NSRange caret=[_client selectedRange];
@@ -784,6 +816,7 @@ static BOOL englishText(RWCandidate *item) {
         return !flagsChanged;
     }
     if (flagsChanged) return NO;
+    BOOL afterDigit=_lastKeyWasDigit; _lastKeyWasDigit=NO;
     NSString *chars=event.characters ?: @"";
     NSEventModifierFlags mods=event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
     if (_pendingDeletion && ![self confirmDeletion]) [self forgetContext];
@@ -893,6 +926,13 @@ static BOOL englishText(RWCandidate *item) {
     NSInteger punctuation=[_defaults integerForKey:@"punctuationMode"];
     if ((punctuation==1 || (punctuation==0 && _mode!=RWEnglish && _mode!=RWEnglishDirect && (!_afterEnglish || _mode==RWChinese))) && punct[chars]) {
         NSRange before=[_client selectedRange];
+        if (!punctuation && before.location>0) {
+            // Some clients expose key events but no surrounding text.
+            NSString *previous=before.location==NSNotFound ? nil : [self readRange:NSMakeRange(before.location-1,1)];
+            if (previous.length ? [NSCharacterSet.decimalDigitCharacterSet characterIsMember:[previous characterAtIndex:0]] : afterDigit) {
+                [self forgetContext]; return NO;
+            }
+        }
         [_client insertText:punct[chars] replacementRange:activeRange()];
         NSRange after=[_client selectedRange];
         if (_history.count && !before.length && _nextLocation==before.location && before.location!=NSNotFound &&
@@ -901,6 +941,8 @@ static BOOL englishText(RWCandidate *item) {
         } else [self forgetContext];
         return YES;
     }
-    [self forgetContext]; return NO;
+    [self forgetContext];
+    _lastKeyWasDigit=c && [NSCharacterSet.decimalDigitCharacterSet characterIsMember:c];
+    return NO;
 }
 @end

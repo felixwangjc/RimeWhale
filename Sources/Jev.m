@@ -12,7 +12,7 @@ RWJevProvider RWActiveJevProvider(NSUserDefaults *defaults) {
     id value=[defaults objectForKey:providerPreference];
     // 0.2.0 had only the direct TypeSafe route.
     if (!value || [value isEqual:@"typesafe"]) return RWJevTypeSafe;
-    return [value isEqual:@"vercel"] ? RWJevVercel : RWJevOff;
+    return RWJevOff;
 }
 void RWNotifySettings(NSUserDefaults *defaults) {
     [NSNotificationCenter.defaultCenter postNotificationName:RWModelSettingsChanged object:defaults];
@@ -26,9 +26,9 @@ void RWNotifySettings(NSUserDefaults *defaults) {
 }
 
 void RWSetJevProvider(NSUserDefaults *defaults, RWJevProvider provider) {
-    BOOL supported=provider==RWJevTypeSafe || provider==RWJevVercel;
+    BOOL supported=provider==RWJevTypeSafe;
     if (supported)
-        [defaults setObject:provider==RWJevVercel ? @"vercel" : @"typesafe" forKey:providerPreference];
+        [defaults setObject:@"typesafe" forKey:providerPreference];
     [defaults setBool:supported forKey:RWJevEnabled];
     RWNotifySettings(defaults);
 }
@@ -41,10 +41,10 @@ void RWSetJevProvider(NSUserDefaults *defaults, RWJevProvider provider) {
     return [self initWithService:@"local.rimewhale.inputmethod.RimeWhale.Jev" provider:provider];
 }
 - (instancetype)initWithService:(NSString *)service provider:(RWJevProvider)provider {
-    if (provider!=RWJevTypeSafe && provider!=RWJevVercel) return nil;
+    if (provider!=RWJevTypeSafe) return nil;
     if ((self=[super init])) {
         _item=@{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword,
-                (__bridge id)kSecAttrService:service,(__bridge id)kSecAttrAccount:provider==RWJevVercel ? @"Vercel AI Gateway" : @"TypeSafe API"};
+                (__bridge id)kSecAttrService:service,(__bridge id)kSecAttrAccount:@"TypeSafe API"};
     }
     return self;
 }
@@ -90,10 +90,11 @@ static double choiceMetric(id value) {
 }
 
 @implementation RWJev {
-    RWJevKeyStore *_typeSafeStore, *_gatewayStore;
+    RWJevKeyStore *_typeSafeStore;
     NSURLSessionConfiguration *_configuration;
     NSURLSession *_session;
     NSURLSessionDataTask *_task;
+    RWModelCall *_call;
     NSUInteger _generation;
     NSTimeInterval _retryAt;
     NSCache<NSData *, NSArray<NSNumber *> *> *_recentAnswers;
@@ -102,14 +103,13 @@ static double choiceMetric(id value) {
     NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
     config.URLCache=nil; config.URLCredentialStorage=nil; config.HTTPShouldSetCookies=NO;
     config.timeoutIntervalForRequest=3; config.timeoutIntervalForResource=3;
-    return [self initWithConfiguration:config typeSafeStore:[[RWJevKeyStore alloc] initWithProvider:RWJevTypeSafe]
-                               gatewayStore:[[RWJevKeyStore alloc] initWithProvider:RWJevVercel]];
+    return [self initWithConfiguration:config typeSafeStore:[[RWJevKeyStore alloc] initWithProvider:RWJevTypeSafe]];
 }
-- (instancetype)initWithConfiguration:(NSURLSessionConfiguration *)configuration typeSafeStore:(RWJevKeyStore *)direct gatewayStore:(RWJevKeyStore *)gateway {
-    if ((self=[super init])) { _configuration=[configuration copy]; _typeSafeStore=direct; _gatewayStore=gateway; _recentAnswers=[NSCache new]; _recentAnswers.countLimit=32; }
+- (instancetype)initWithConfiguration:(NSURLSessionConfiguration *)configuration typeSafeStore:(RWJevKeyStore *)direct {
+    if ((self=[super init])) { _configuration=[configuration copy]; _typeSafeStore=direct; _recentAnswers=[NSCache new]; _recentAnswers.countLimit=32; }
     return self;
 }
-- (void)cancel { ++_generation; [_task cancel]; _task=nil; }
+- (void)cancel { ++_generation; [_call cancel]; _call=nil; [_task cancel]; _task=nil; }
 - (void)clearCache { [_recentAnswers removeAllObjects]; }
 - (void)settingsChanged { [self clearCache]; [self cancel]; _retryAt=0; _lastIssue=nil; }
 - (void)close { [self clearCache]; [self cancel]; [_session invalidateAndCancel]; _session=nil; }
@@ -121,10 +121,9 @@ static double choiceMetric(id value) {
 }
 - (void)request:(NSArray<NSString *> *)choices code:(NSString *)code context:(NSString *)context
        provider:(RWJevProvider)provider maySend:(BOOL (^)(void))maySend completion:(void (^)(NSInteger))completion {
-    [self cancel];
-    if (provider!=RWJevTypeSafe && provider!=RWJevVercel) return;
-    BOOL gateway=provider==RWJevVercel;
-    RWJevKeyStore *store=gateway ? _gatewayStore : _typeSafeStore;
+    [self cancel]; _cached=NO;
+    if (provider!=RWJevTypeSafe) return;
+    RWJevKeyStore *store=_typeSafeStore;
     if (choices.count<2 || !code.length || code.length>96 || !context.length ||
         NSProcessInfo.processInfo.systemUptime<_retryAt || !maySend()) return;
     NSArray *words=[choices subarrayWithRange:NSMakeRange(0,MIN(choices.count,RWModelCandidateLimit))];
@@ -141,7 +140,7 @@ static double choiceMetric(id value) {
     if (hit && NSProcessInfo.processInfo.systemUptime<hit[3].doubleValue) {
         dispatch_async(dispatch_get_main_queue(),^{
             if (self->_generation!=generation || !maySend()) return;
-            self->_confidence=hit[1].doubleValue; self->_probability=hit[2].doubleValue; self->_lastIssue=nil;
+            self->_cached=YES; self->_confidence=hit[1].doubleValue; self->_probability=hit[2].doubleValue; self->_lastIssue=nil;
             completion(hit[0].integerValue);
         });
         return;
@@ -159,8 +158,8 @@ static double choiceMetric(id value) {
                     NSString *identifier=[NSString stringWithFormat:@"w%lu",(unsigned long)i];
                     criteria[identifier]=words[i]; [ids addObject:identifier];
                 }
-                NSString *endpoint=gateway ? @"https://ai-gateway.vercel.sh/typesafe/v1/systemone" : @"https://api.typesafe.ai/v1/systemone";
-                NSDictionary *body=@{@"model":gateway ? @"typesafe-ai/jev" : @"jev-latest",@"state":@{@"上文":prefix,@"拼音":code},
+                NSString *endpoint=@"https://api.typesafe.ai/v1/systemone";
+                NSDictionary *body=@{@"model":@"jev-latest",@"state":@{@"上文":prefix,@"拼音":code},
                                       @"questions":@{@"word":@{@"type":@"choice",@"instructions":@"哪个候选接在上文末尾语义最自然？无法判断时选 none。",@"criteria":criteria}}};
                 NSMutableURLRequest *request=[NSMutableURLRequest requestWithURL:[NSURL URLWithString:endpoint]];
                 request.HTTPMethod=@"POST"; request.timeoutInterval=3;
@@ -168,12 +167,16 @@ static double choiceMetric(id value) {
                 [request setValue:[@"Bearer " stringByAppendingString:key] forHTTPHeaderField:@"Authorization"];
                 request.HTTPBody=[NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
                 if (!self->_session) self->_session=[NSURLSession sessionWithConfiguration:self->_configuration delegate:self delegateQueue:NSOperationQueue.mainQueue];
+                self->_call=[self.stats begin:@"TypeSafe Jev"];
                 self->_task=[self->_session dataTaskWithRequest:request completionHandler:^(NSData *data,NSURLResponse *response,NSError *error){
-                    if (generation!=self->_generation || !maySend()) return;
+                    if (generation!=self->_generation) return;
+                    RWModelCall *call=self->_call; self->_call=nil;
+                    if (!maySend()) { [call cancel]; return; }
                     self->_task=nil;
                     NSInteger status=[(NSHTTPURLResponse *)response statusCode];
                     if (error || status!=200) {
-                        NSString *reason=@{ @401:@"密钥无效，可重新填写。", @403:@"账户无权调用 Jev。", @402:gateway ? @"请检查 Vercel AI Gateway 的余额或预算。" : @"TypeSafe 账户余额不足。", @429:@"请求限流，稍后重试。" }[@(status)];
+                        [call finish:NO];
+                        NSString *reason=@{ @401:@"密钥无效，可重新填写。", @403:@"账户无权调用 Jev。", @402:@"TypeSafe 账户余额不足。", @429:@"请求限流，稍后重试。" }[@(status)];
                         [self unavailable:reason ?: @"服务暂时不可用。" delay:reason ? 60 : 5]; return;
                     }
                     id outer=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
@@ -181,7 +184,8 @@ static double choiceMetric(id value) {
                     id word=[answers isKindOfClass:NSDictionary.class] ? answers[@"word"] : nil;
                     id choice=[word isKindOfClass:NSDictionary.class] && [word[@"type"] isEqual:@"choice"] ? word[@"choice"] : nil;
                     NSUInteger index=choice ? [ids indexOfObject:choice] : NSNotFound;
-                    if (index==NSNotFound && ![choice isEqual:@"none"]) { [self unavailable:@"服务返回了无法使用的候选。" delay:5]; return; }
+                    if (index==NSNotFound && ![choice isEqual:@"none"]) { [call finish:NO]; [self unavailable:@"服务返回了无法使用的候选。" delay:5]; return; }
+                    [call finish:YES];
                     self->_lastIssue=nil;
                     self->_confidence=choiceMetric(word[@"confidence"]);
                     id probabilities=word[@"probabilities"];

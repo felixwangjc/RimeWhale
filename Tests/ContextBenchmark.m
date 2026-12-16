@@ -7,7 +7,6 @@ int RWBenchmarkContext(NSString *route) {
     BOOL smoke=[route isEqual:@"typesafe-check"];
     RWJevProvider provider=RWJevOff;
     if (smoke || [route isEqual:@"typesafe"]) provider=RWJevTypeSafe;
-    else if ([route isEqual:@"vercel"]) provider=RWJevVercel;
     BOOL cloud=provider!=RWJevOff;
     NSString *model=@{@"qwen":@"qwen3.8:latest", @"tev":@"rimewhale-tev-q8:0.8b"}[route];
     if (!cloud && !model) return 2;

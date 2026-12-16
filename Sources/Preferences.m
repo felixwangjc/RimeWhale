@@ -1,4 +1,5 @@
 #import "ModelStore.h"
+#import "PG200.h"
 #import "Preferences.h"
 #import "Jev.h"
 #import "Shortcuts.h"
@@ -52,13 +53,73 @@ BOOL RWUseOfflineModels(NSUserDefaults *d, NSArray<NSString *> *keys, BOOL (^pre
 
 static NSString *packTitle(void) {
     NSUInteger count=([RWModelStore installed:@"wanxiang"] ? 1 : 0)+([RWModelStore installed:@"nova"] ? 1 : 0);
-    return [NSString stringWithFormat:@"下载离线模型…（已安装 %lu/2）",(unsigned long)count];
+    return [NSString stringWithFormat:@"下载离线模型…（%lu/2）",(unsigned long)count];
 }
 
 @interface RWModelMenuAction : NSObject
 @property(weak) NSAlert *settings;
+@property(weak) NSButton *packs, *hybrid;
 @end
 @implementation RWModelMenuAction
+- (void)removeModel:(id)sender {
+    NSAlert *panel=[NSAlert new];
+    panel.messageText=@"删除本地模型";
+    NSPopUpButton *models=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,0,306,28) pullsDown:NO];
+    NSDictionary *names=@{@"wanxiang":@"万象",@"nova":@"Nova GPT-2",@"pg200":@"Suzu PG200"};
+    for (NSString *key in @[@"wanxiang",@"nova",@"pg200"]) {
+        long long bytes=[RWModelStore managedBytes:key];
+        if (!bytes) continue;
+        [models addItemWithTitle:[NSString stringWithFormat:@"%@（%.1f MiB）",names[key],bytes/1048576.0]];
+        models.lastItem.representedObject=key;
+    }
+    if (!models.numberOfItems) {
+        panel.informativeText=@"没有可删除的本地模型。Ollama 和 Apple 模型由各自的服务管理。";
+        [panel addButtonWithTitle:@"完成"]; [panel runModal]; return;
+    }
+    panel.accessoryView=models;
+    panel.informativeText=@"选中的模型文件将永久删除，可以重新下载。基础词库和输入习惯会保留。Ollama 和 Apple 模型由各自的服务管理。";
+    [panel addButtonWithTitle:@"取消"];
+    NSButton *remove=[panel addButtonWithTitle:@"确认删除"]; remove.hasDestructiveAction=YES;
+    if ([panel runModal]!=NSAlertSecondButtonReturn) return;
+    NSString *key=models.selectedItem.representedObject;
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
+    NSError *error=[RWModelStore removeModel:key defaults:d];
+    self.packs.title=packTitle();
+    if ([key isEqual:@"pg200"] && !RWPG200.installed) {
+        self.hybrid.state=NSControlStateValueOff; self.hybrid.enabled=NO;
+    }
+    self.settings.informativeText=[NSString stringWithFormat:@"当前模型  %@\n组词时，⌃⌥G 转整句，⌃⌥T 中英互译，Tab 采纳。",RWModelStatus(d)];
+    NSAlert *result=[NSAlert new];
+    result.messageText=error ? @"删除未完成" : [NSString stringWithFormat:@"已删除%@",names[key]];
+    result.informativeText=error.localizedDescription ?: [NSString stringWithFormat:@"当前模式为%@。",RWModelStatus(d)];
+    [result addButtonWithTitle:@"完成"]; [result runModal];
+}
+
++ (void)showStats:(id)sender {
+    NSAlert *panel=[NSAlert new];
+    panel.messageText=@"模型统计 · 本地 INFO 日志";
+    panel.informativeText=@"命中率按选词建议与上屏词一致的比例计算。平均响应时间只计成功返回，不含输入等待。取消和失败计入调用次数。日志最多保留约 4 MiB，不保存输入内容。";
+    NSDictionary *stats=[RWModelStats summary];
+    NSMutableArray *lines=[NSMutableArray array];
+    for (NSString *name in [stats.allKeys sortedArrayUsingSelector:@selector(localizedStandardCompare:)]) {
+        NSDictionary *row=stats[name];
+        NSInteger hits=[row[@"hit"] integerValue], scored=hits+[row[@"miss"] integerValue], replies=[row[@"response"] integerValue];
+        NSString *accuracy=scored ? [NSString stringWithFormat:@"%.1f%%（%ld/%ld）",100.0*hits/scored,(long)hits,(long)scored] : @"暂无样本";
+        NSString *mean=replies ? [NSString stringWithFormat:@"%.2f ms",[row[@"ms"] doubleValue]/replies] : @"—";
+        [lines addObject:[NSString stringWithFormat:@"%@  ·  %ld 次调用（失败 %ld，取消 %ld）\n命中率 %@    平均响应 %@",name,
+            [row[@"calls"] integerValue],[row[@"error"] integerValue],[row[@"cancel"] integerValue],accuracy,mean]];
+    }
+    NSScrollView *scroll=[[NSScrollView alloc] initWithFrame:NSMakeRect(0,0,378,186)];
+    scroll.hasVerticalScroller=YES; scroll.borderType=NSBezelBorder;
+    NSTextView *info=[[NSTextView alloc] initWithFrame:scroll.contentView.bounds];
+    info.editable=NO; info.verticallyResizable=YES; info.autoresizingMask=NSViewWidthSizable;
+    info.string=lines.count ? [lines componentsJoinedByString:@"\n\n"] : @"暂无记录。勾选「记录模型统计」并保存后开始统计。";
+    scroll.documentView=info; panel.accessoryView=scroll;
+    [panel addButtonWithTitle:@"完成"];
+    if (stats.count) [panel addButtonWithTitle:@"显示日志"];
+    if ([panel runModal]==NSAlertSecondButtonReturn)
+        [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[RWModelStats.logURL]];
+}
 - (void)download:(NSButton *)sender {
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
     NSAlert *panel=[NSAlert new];
@@ -148,7 +209,6 @@ NSString *RWModelStatus(NSUserDefaults *defaults) {
     if ([defaults boolForKey:@"privateMode"]) return @"私密 · 词库";
     switch (RWActiveJevProvider(defaults)) {
         case RWJevTypeSafe: return [defaults boolForKey:@"jevWithPG200"] ? @"TypeSafe Jev + 本机 PG200" : @"云端 · TypeSafe Jev";
-        case RWJevVercel: return [defaults boolForKey:@"jevWithPG200"] ? @"Vercel Jev + 本机 PG200" : @"云端 · Vercel Jev";
         case RWJevOff: break;
     }
     if ([defaults boolForKey:@"novaEnabled"])
@@ -172,25 +232,31 @@ void RWShowPreferences(void) {
     NSAlert *alert=[NSAlert new]; alert.messageText=@"鲸输入法设置";
     alert.icon=[NSBundle.mainBundle imageForResource:@"RimeWhale"];
     alert.informativeText=[NSString stringWithFormat:@"当前模型  %@\n组词时，⌃⌥G 转整句，⌃⌥T 中英互译，Tab 采纳。",RWModelStatus(d)];
-    NSView *view=[[NSView alloc] initWithFrame:NSMakeRect(0,0,340,432)];
+    NSView *view=[[NSView alloc] initWithFrame:NSMakeRect(0,0,340,464)];
     alert.accessoryView=view;
     NSTextField *version=[NSTextField labelWithString:[NSString stringWithFormat:@"版本 %@（%@）",
         NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"],NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"]]];
-    version.frame=NSMakeRect(0,401,154,22);
+    version.frame=NSMakeRect(0,433,154,22);
     [view addSubview:version];
     NSButton *source=[NSButton buttonWithTitle:@"更新源…" target:RWUpdates.class action:@selector(configure:)];
-    source.frame=NSMakeRect(152,397,82,28);
+    source.frame=NSMakeRect(152,429,82,28);
     [view addSubview:source];
     NSButton *check=[NSButton buttonWithTitle:@"检查更新" target:RWUpdates.class action:@selector(check:)];
-    check.frame=NSMakeRect(235,397,99,28);
+    check.frame=NSMakeRect(235,429,99,28);
     [view addSubview:check];
     __attribute__((objc_precise_lifetime)) RWModelMenuAction *downloads=[RWModelMenuAction new];
     downloads.settings=alert;
     NSButton *packs=[NSButton buttonWithTitle:packTitle() target:downloads action:@selector(download:)];
-    packs.frame=NSMakeRect(0,361,334,28); [view addSubview:packs];
+    packs.frame=NSMakeRect(0,393,208,28); [view addSubview:packs]; downloads.packs=packs;
+    NSButton *remove=[NSButton buttonWithTitle:@"删除模型…" target:downloads action:@selector(removeModel:)];
+    remove.frame=NSMakeRect(212,393,122,28); [view addSubview:remove];
+    NSButton *stats=[NSButton checkboxWithTitle:@"记录模型统计（本地 INFO）" target:nil action:NULL];
+    stats.frame=NSMakeRect(0,362,218,24); stats.state=[d boolForKey:RWModelStatsEnabled]; [view addSubview:stats];
+    NSButton *summary=[NSButton buttonWithTitle:@"查看统计…" target:RWModelMenuAction.class action:@selector(showStats:)];
+    summary.frame=NSMakeRect(222,361,112,28); [view addSubview:summary];
     NSPopUpButton *models=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(0,325,180,28) pullsDown:YES];
     [models addItemWithTitle:@"配置模型"];
-    for (NSArray *option in @[@[@"本地模型…",@"--configure-local"],@[@"TypeSafe 直连…",@"--configure-typesafe"],@[@"Vercel AI Gateway…",@"--configure-vercel"]]) {
+    for (NSArray *option in @[@[@"本地模型…",@"--configure-local"],@[@"TypeSafe 直连…",@"--configure-typesafe"]]) {
         [models addItemWithTitle:option[0]];
         models.lastItem.representedObject=option[1];
         models.lastItem.target=RWModelMenuAction.class;
@@ -215,6 +281,7 @@ void RWShowPreferences(void) {
     NSButton *native=[NSButton checkboxWithTitle:@"PG200 或 Nova 优势明显时自动升为首选" target:nil action:NULL];
     native.frame=NSMakeRect(0,39,335,23); native.state=RWPG200AutoFirst(d); [view addSubview:native];
     NSButton *hybrid=[NSButton checkboxWithTitle:@"使用云端 Jev 时同时参考本机 PG200" target:nil action:NULL];
+    downloads.hybrid=hybrid; hybrid.enabled=RWPG200.installed;
     hybrid.frame=NSMakeRect(0,8,335,23); hybrid.state=[d boolForKey:@"jevWithPG200"]; [view addSubview:hybrid];
     [alert addButtonWithTitle:@"保存"]; [alert addButtonWithTitle:@"取消"];
     for (;;) {
@@ -224,6 +291,7 @@ void RWShowPreferences(void) {
         if (!RWBindingMatches(language.binding,[punct.binding[@"key"] integerValue],[punct.binding[@"flags"] unsignedIntegerValue])) break;
         alert.informativeText=@"请选择两组不同的快捷键。";
     }
+    [d setBool:stats.state==NSControlStateValueOn forKey:RWModelStatsEnabled];
     [d setBool:automatic.state==NSControlStateValueOn forKey:@"autoEnglish"];
     [d setBool:sentence.state==NSControlStateValueOn forKey:@"autoSentence"];
     [d setInteger:size.indexOfSelectedItem+3 forKey:@"candidatesPerPage"];
@@ -233,6 +301,6 @@ void RWShowPreferences(void) {
     [d setBool:fuzzy.state==NSControlStateValueOn forKey:@"fuzzyPinyin"];
     [d setBool:promote.state==NSControlStateValueOn forKey:@"jevAutoFirst"];
     [d setBool:native.state==NSControlStateValueOn forKey:@"pg200AutoFirst"];
-    [d setBool:hybrid.state==NSControlStateValueOn forKey:@"jevWithPG200"];
+    [d setBool:RWPG200.installed && hybrid.state==NSControlStateValueOn forKey:@"jevWithPG200"];
     RWNotifySettings(d);
 }

@@ -1,6 +1,8 @@
+#import "ModelStats.h"
 #import <Foundation/Foundation.h>
 FOUNDATION_EXPORT const NSUInteger RWModelCandidateLimit;
 @interface RWReranker : NSObject <NSURLSessionTaskDelegate>
+@property(strong) RWModelStats *stats;
 @property(readonly) BOOL rankUnavailable;
 - (void)listLocalModels:(void (^)(NSArray<NSString *> *models))completion;
 - (void)cancel;

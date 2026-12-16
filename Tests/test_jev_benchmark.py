@@ -52,14 +52,6 @@ class DecisionProtocolTest(unittest.TestCase):
         self.assertTrue(row["model_unavailable"])
         self.assertNotIn("suggestion", row)
 
-    def test_gateway_uses_compatible_api(self):
-        row = {"model_context": "汽车", "pinyin": "youxiang", "candidates": ["邮箱", "油箱"]}
-        client = FixtureClient("w1")
-        evaluate_jev(row, "gateway-fixture", "typesafe-ai/jev", client, gateway=True)
-        self.assertEqual(client.url, "https://ai-gateway.vercel.sh/typesafe/v1/systemone")
-        self.assertEqual(client.body["model"], "typesafe-ai/jev")
-        self.assertEqual(row["suggestion"], "油箱")
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,13 @@
 #import "Panel.h"
 #import "Preferences.h"
+
+// Labels share the row button's hit area and accessibility element.
+@interface RWRowLabel : NSTextField
+@end
+@implementation RWRowLabel
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+@end
+
 @implementation RWPanel {
     NSPanel *_window;
     void (^_click)(NSUInteger, BOOL);
@@ -28,6 +36,7 @@
     NSRect visible=screen.visibleFrame;
     if (visible.size.width<=0 || visible.size.height<=0) { [self hide]; return; }
     NSFont *headerFont=[NSFont systemFontOfSize:12], *wordFont=[NSFont systemFontOfSize:16];
+    NSFont *numberFont=[NSFont monospacedDigitSystemFontOfSize:16 weight:NSFontWeightRegular];
     CGFloat desired=MAX(205,ceil([info sizeWithAttributes:@{NSFontAttributeName:headerFont}].width)+55);
     CGFloat column=0, detailWidth=0;
     for (NSUInteger i=0;i<words.count;i++) {
@@ -54,14 +63,24 @@
     settings.frame=NSMakeRect(width-32,height-29,26,24);
     [view addSubview:settings];
     for (NSUInteger i=0;i<words.count;i++) {
-        NSString *title=[NSString stringWithFormat:@"%lu    %@",(unsigned long)i+1,words[i]];
-        NSButton *button=[NSButton buttonWithTitle:title target:self action:@selector(pick:)];
-        button.bordered=NO; button.alignment=NSTextAlignmentLeft; button.font=wordFont;
-        button.tag=i; button.frame=NSMakeRect(8,height-57-i*28,width-16,26);
-        button.cell.lineBreakMode=NSLineBreakByTruncatingTail;
+        NSString *number=[NSString stringWithFormat:@"%lu",(unsigned long)i+1];
+        NSButton *button=[NSButton buttonWithTitle:@"" target:self action:@selector(pick:)];
+        button.bordered=NO; button.tag=i; button.frame=NSMakeRect(8,height-57-i*28,width-16,26);
+        button.accessibilityLabel=[NSString stringWithFormat:@"%@ %@",number,words[i]];
+        BOOL showDetail=details[i].length && column<width-35;
+        // Separate columns keep the word origin independent of digit width and highlight.
+        NSTextField *index=[RWRowLabel labelWithString:number];
+        index.identifier=@"candidateNumber"; index.font=numberFont; index.alignment=NSTextAlignmentCenter;
+        index.frame=NSMakeRect(2,2,22,22); index.accessibilityElement=NO;
+        NSTextField *word=[RWRowLabel labelWithString:words[i]];
+        word.identifier=@"candidateWord"; word.font=wordFont; word.alignment=NSTextAlignmentLeft;
+        word.lineBreakMode=NSLineBreakByTruncatingTail; word.accessibilityElement=NO;
+        CGFloat end=showDetail ? column-NSMinX(button.frame) : NSWidth(button.frame);
+        word.frame=NSMakeRect(28,2,MAX(0,end-32),22);
+        [button addSubview:index]; [button addSubview:word];
         if (i==highlight) { button.wantsLayer=YES; button.layer.cornerRadius=5; button.layer.backgroundColor=[NSColor.controlAccentColor colorWithAlphaComponent:0.22].CGColor; }
         [view addSubview:button];
-        if (details[i].length && column<width-35) {
+        if (showDetail) {
             BOOL selectable=[translations containsIndex:i];
             NSButton *detail=[NSButton buttonWithTitle:details[i] target:self action:selectable ? @selector(translate:) : @selector(pick:)];
             detail.tag=i; detail.bordered=NO; detail.font=headerFont;

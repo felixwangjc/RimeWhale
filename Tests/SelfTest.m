@@ -20,6 +20,7 @@
 
 @interface RWTestHost : NSObject
 @property NSMutableString *document;
+@property BOOL suppressRead;
 @property NSRange markedRange, selectedRange;
 @property NSString *bundleIdentifier;
 @end
@@ -43,6 +44,7 @@
     _markedRange=NSMakeRange(NSNotFound,0);
 }
 - (NSAttributedString *)attributedSubstringFromRange:(NSRange)range {
+    if (_suppressRead) return nil;
     return [[NSAttributedString alloc] initWithString:[_document substringWithRange:range]];
 }
 @end
@@ -257,6 +259,19 @@ static int sessionTests(NSString *dir) {
     press(s,host,@".",47,0); CHECK([host.document hasSuffix:@"."]);
     CHECK(press(s,host,@".",47,NSEventModifierFlagControl|NSEventModifierFlagOption));
     press(s,host,@".",47,0); CHECK([host.document hasSuffix:@"。"]);
+    type(s,host,@"3."); CHECK([host.document hasSuffix:@"3。"]); // explicit Chinese
+    [defaults setInteger:0 forKey:@"punctuationMode"];
+    type(s,host,@"3.14,12:30!"); CHECK([host.document hasSuffix:@"3.14,12:30!"]);
+    [s setMode:RWAuto];
+    [host.document setString:@"第９段"]; host.selectedRange=NSMakeRange(2,0);
+    press(s,host,@",",43,0); CHECK([host.document isEqual:@"第９,段"]);
+    host.selectedRange=NSMakeRange(4,0);
+    press(s,host,@",",43,0); CHECK([host.document isEqual:@"第９,段，"]);
+    host.selectedRange=NSMakeRange(2,2);
+    press(s,host,@".",47,0); CHECK([host.document isEqual:@"第９.，"]);
+    host.suppressRead=YES; type(s,host,@"5.6,"); CHECK([host.document containsString:@"5.6,"]);
+    host.suppressRead=NO;
+    puts("PASS: punctuation after digits, decimal, time, pasted fullwidth digits, selection and explicit Chinese override.");
     [s cancel]; [s leave]; [defaults removePersistentDomainForName:suite];
     return 0;
 }
@@ -681,10 +696,44 @@ static int preferencesTests(NSString *dir) {
     return 0;
 }
 
+static int statsTests(NSString *dir) {
+    CHECK(!setenv("RIMEWHALE_STATS_DIR",dir.fileSystemRepresentation,1));
+    NSString *suite=[@"test.rimewhale.stats." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [d setBool:NO forKey:RWModelStatsEnabled];
+    [d setBool:YES forKey:RWJevEnabled]; [d setObject:@"deprecated" forKey:@"jevProvider"];
+    CHECK(RWActiveJevProvider(d)==RWJevOff);
+    RWTestHost *h=[RWTestHost new]; RWJev *jev=[RWJev new];
+    RWSession *s=[[RWSession alloc] initWithClient:(id)h learning:nil panel:nil defaults:d jev:jev];
+    CHECK(s && !jev.stats && !RWModelStats.summary.count);
+    [d setBool:YES forKey:RWModelStatsEnabled]; RWNotifySettings(d);
+    RWModelStats *stats=jev.stats; CHECK(stats);
+    NSArray *words=@[@"测试文本",@"忽略"];
+    [[stats begin:@"Nova"] finish:YES]; [[stats begin:@"PG200"] finish:YES];
+    [stats predict:@"Nova" index:0 choices:words]; [stats predict:@"PG200" index:1 choices:words];
+    [stats commit:words[0]]; [stats commit:words[0]];
+    [[stats begin:@"Nova"] cancel]; [[stats begin:@"Nova"] finish:NO];
+    [stats predict:@"Nova" index:1 choices:words]; [s cancel]; [stats commit:words[0]];
+    [stats predict:@"PG200" index:NSNotFound choices:words]; [stats commit:words[0]];
+    RWModelCall *stale=[stats begin:@"Apple"]; [s setPrivate:YES]; [stale finish:YES];
+    CHECK(!jev.stats && ![stats begin:@"Nova"]);
+    [s setPrivate:NO]; CHECK(jev.stats);
+    [d setBool:NO forKey:RWModelStatsEnabled]; RWNotifySettings(d); CHECK(!jev.stats);
+    NSDictionary *report=RWModelStats.summary, *nova=report[@"Nova"];
+    CHECK(report.count==2 && [nova[@"calls"] intValue]==3 && [nova[@"response"] intValue]==1);
+    CHECK([nova[@"error"] intValue]==1 && [nova[@"cancel"] intValue]==1 && nova[@"ms"]);
+    CHECK([nova[@"hit"] intValue]==1 && !nova[@"miss"] && [report[@"PG200"][@"miss"] intValue]==1);
+    NSString *log=[NSString stringWithContentsOfURL:RWModelStats.logURL encoding:NSUTF8StringEncoding error:nil];
+    CHECK([log containsString:@"INFO"] && ![log containsString:words[0]] && ![log containsString:words[1]]);
+    [s leave]; [d removePersistentDomainForName:suite];
+    puts("PASS: model counters, independent predictions, hit/miss, errors, cancellation, stale and private requests, log privacy.");
+    return 0;
+}
 int RWTests(NSString *dataDir) {
     NSString *dir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     CHECK([RWEngine startWithData:dataDir user:dir]);
-    int result=preferencesTests(dir);
+    int result=statsTests(dir);
+    if (!result) result=preferencesTests(dir);
     if (!result) result=shiftTests();
     if (!result) result=glossTests();
     if (!result) result=sessionTests(dir);
@@ -828,6 +877,7 @@ int RWOfflineSwitchTest(NSString *data, NSString *mode, NSString *legacy) {
     CHECK(![RWModelStore installed:@"nova"] && ![RWModelStore installed:@"wanxiang"]);
     NSString *dir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     CHECK([RWEngine startWithData:data user:dir]);
+    CHECK(!setenv("RIMEWHALE_STATS_DIR",dir.fileSystemRepresentation,1));
     NSString *suite=[@"test.rimewhale.packs." stringByAppendingString:NSUUID.UUID.UUIDString];
     NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
     [d setBool:YES forKey:@"novaEnabled"]; [d setBool:YES forKey:@"novaOnly"];
@@ -845,6 +895,7 @@ int RWOfflineSwitchTest(NSString *data, NSString *mode, NSString *legacy) {
         return legacy ? [RWModelStore migrateFrom:legacy]==0 : [RWModelStore fetch:key]==0;
     });
     CHECK(ok);
+    [d setBool:YES forKey:RWModelStatsEnabled]; RWNotifySettings(d);
     BOOL nova=[keys containsObject:@"nova"], grammar=[keys containsObject:@"wanxiang"];
     CHECK(nova==[RWNovaGPT2 installed] && grammar==([RWOffline installedModel]!=nil));
     CHECK(![d boolForKey:@"dictionaryOnly"] && [d boolForKey:@"novaEnabled"]==nova);
@@ -861,6 +912,43 @@ int RWOfflineSwitchTest(NSString *data, NSString *mode, NSString *legacy) {
         CHECK([s.suggestedWord isEqual:@"油箱"] && press(s,host,@"\t",48,0));
     }
     CHECK([host.document isEqual:@"汽车油箱"]);
+    NSDictionary *metrics=RWModelStats.summary[nova ? @"Nova" : @"万象"];
+    CHECK([metrics[@"calls"] intValue]>0 && [metrics[@"hit"] intValue]==1);
+    if (legacy && getenv("RIMEWHALE_TEST_REMOVE")) {
+        CHECK([RWModelStore removeModel:@"../other" defaults:d]);
+        for (NSString *key in keys.reverseObjectEnumerator) {
+            CHECK([RWModelStore managedBytes:key]>0);
+            CHECK(![RWModelStore removeModel:key defaults:d]);
+            [RWOffline releaseIfRemoved]; [RWPG200 releaseRemovedModels];
+            CHECK(![RWModelStore installed:key] && ![RWModelStore managedBytes:key]);
+            if ([key isEqual:@"nova"]) CHECK(![d boolForKey:@"novaEnabled"] && grammar==([RWOffline installedModel]!=nil));
+        }
+        CHECK(![RWOffline installedModel] && [RWModelStatus(d) containsString:@"仅词库"]);
+        type(s,host,@"zidong"); CHECK(press(s,host,@" ",49,0) && [host.document hasSuffix:@"自动"]);
+        CHECK(![RWModelStore migrateFrom:legacy]); RWNotifySettings(d);
+        CHECK(nova==[RWNovaGPT2 installed] && grammar==([RWOffline installedModel]!=nil));
+        if ([mode isEqual:@"both"]) {
+            // Synthetic PG200 pair under a fresh directory in the isolated cache.
+            NSFileManager *fm=NSFileManager.defaultManager;
+            NSURL *pg=RWModelStore.pgDirectory;
+            CHECK([fm createDirectoryAtURL:pg withIntermediateDirectories:NO attributes:nil error:nil]);
+            NSURL *weights=[pg URLByAppendingPathComponent:@"pg200.gguf"];
+            NSURL *vocab=[pg URLByAppendingPathComponent:@"pg200.vocab.txt"];
+            NSURL *other=[pg URLByAppendingPathComponent:@"untouched"];
+            NSData *fixture=[@"fixture" dataUsingEncoding:NSUTF8StringEncoding];
+            CHECK([fixture writeToURL:weights atomically:YES] && [fixture writeToURL:other atomically:YES]);
+            CHECK([fm createSymbolicLinkAtURL:vocab withDestinationURL:other error:nil]);
+            CHECK([RWModelStore removeModel:@"pg200" defaults:d] && [fm fileExistsAtPath:weights.path]);
+            CHECK([fm removeItemAtURL:vocab error:nil] && [fixture writeToURL:vocab atomically:YES]);
+            [d setBool:YES forKey:@"pg200Enabled"]; [d setBool:YES forKey:@"jevWithPG200"];
+            CHECK([RWModelStore managedBytes:@"pg200"]==2*fixture.length);
+            CHECK(![RWModelStore removeModel:@"pg200" defaults:d]);
+            CHECK(![d boolForKey:@"pg200Enabled"] && ![d boolForKey:@"jevWithPG200"]);
+            CHECK(![RWModelStore managedBytes:@"pg200"] && [[NSData dataWithContentsOfURL:other] isEqual:fixture]);
+            puts("PASS: PG200 pair removal, symlink protection, unrelated files preserved and hybrid fallback.");
+        }
+        puts("PASS: real model selection metrics, live removal, dictionary fallback and reinstall.");
+    }
     [s leave]; [d removePersistentDomainForName:suite];
     [NSFileManager.defaultManager removeItemAtPath:dir error:nil];
     printf("PASS: empty cache fallback, cancel, live switch to %s, context and commit.\n",mode.UTF8String);
@@ -1024,7 +1112,8 @@ int RWNativeTest(RWLearning *learning) {
     NSString *suite=[@"test.rimewhale.native." stringByAppendingString:NSUUID.UUID.UUIDString];
     NSUserDefaults *defaults=[[NSUserDefaults alloc] initWithSuiteName:suite];
     [defaults setBool:NO forKey:RWJevEnabled];
-    RWSession *session=[[RWSession alloc] initWithClient:(id)editor learning:learning panel:[RWPanel new] defaults:defaults];
+    RWPanel *candidates=[RWPanel new];
+    RWSession *session=[[RWSession alloc] initWithClient:(id)editor learning:learning panel:candidates defaults:defaults];
     BOOL (^sendKey)(NSString *,unsigned short)=^BOOL(NSString *c,unsigned short key){
         NSEvent *event=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil characters:c charactersIgnoringModifiers:c isARepeat:NO keyCode:key];
         return [session handle:event];
@@ -1039,7 +1128,7 @@ int RWNativeTest(RWLearning *learning) {
         panel=(NSPanel *)window;
         for (NSView *v in window.contentView.subviews) {
             if ([v isKindOfClass:NSButton.class] && [[(NSButton *)v accessibilityLabel] isEqual:@"鲸输入法设置"]) settings=(NSButton *)v;
-            if ([v isKindOfClass:NSButton.class] && [[(NSButton *)v title] hasSuffix:@"感觉"]) pick=(NSButton *)v;
+            if ([v isKindOfClass:NSButton.class] && [[(NSButton *)v accessibilityLabel] hasSuffix:@"感觉"]) pick=(NSButton *)v;
         }
     }
     CHECK(pick && pick.tag==0);
@@ -1088,6 +1177,38 @@ int RWNativeTest(RWLearning *learning) {
     puts("PASS: native marked text commits once across Shift transitions and a host commit.");
     [session cancel]; [session leave];
     [defaults removePersistentDomainForName:suite];
+    NSArray *sample=@[@"把",@"瘪",@"焱",@"劓",@"瘩",@"混",@"候选词",@"Apple",@"第九"];
+    for (NSUInteger focus=0; focus<sample.count; focus+=4) {
+        __block NSInteger chosen=-1; __block BOOL translated=NO;
+        [candidates show:sample details:@[@"",@"",@"",@"",@"",@"",@"candidate",@"苹果",@""] translations:[NSIndexSet indexSetWithIndex:6]
+                highlight:focus info:@"TypeSafe Jev + 本机 PG200    繁    ba    1/2" caret:NSMakeRect(180,540,1,18)
+                click:^(NSUInteger row, BOOL translate){chosen=row; translated=translate;}];
+        [panel.contentView layoutSubtreeIfNeeded];
+        NSMutableDictionary *columns=[NSMutableDictionary dictionary];
+        NSUInteger count=0;
+        for (NSView *row in panel.contentView.subviews) {
+            for (NSView *field in row.subviews) {
+                if (![@[@"candidateNumber",@"candidateWord"] containsObject:field.identifier ?: @""]) continue;
+                NSRect rect=[field convertRect:field.bounds toView:panel.contentView];
+                NSNumber *last=columns[field.identifier];
+                CHECK(!last || last.doubleValue==NSMinX(rect));
+                columns[field.identifier]=@(NSMinX(rect)); count++;
+                NSPoint p=NSMakePoint(NSMinX(rect)+6,NSMidY(rect));
+                CHECK([panel.contentView hitTest:p]==row);
+            }
+            if ([row isKindOfClass:NSButton.class] && [(NSButton *)row tag]==6 && [[(NSButton *)row title] isEqual:@"candidate"])
+                [(NSButton *)row performClick:nil];
+        }
+        CHECK(count==2*sample.count && columns.count==2 && chosen==6 && translated);
+        if (!focus && getenv("RIMEWHALE_PANEL_PREVIEW")) {
+            NSView *view=panel.contentView;
+            NSBitmapImageRep *rep=[view bitmapImageRepForCachingDisplayInRect:view.bounds];
+            [view cacheDisplayInRect:view.bounds toBitmapImageRep:rep];
+            [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(getenv("RIMEWHALE_PANEL_PREVIEW")) atomically:YES];
+        }
+    }
+    [candidates hide];
+    puts("PASS: nine aligned number and word columns, highlights 1/5/9, row and translation hit targets.");
     puts("PASS: IMKServer created, NSTextView marked text, visible candidate panel and click-to-commit.");
     return 0;
 }
@@ -1140,9 +1261,9 @@ static NSDictionary *bodyOfRequest(NSURLRequest *req) {
 int RWJevTests(NSString *dataDir) {
     NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
     config.protocolClasses=@[RWFixtureProtocol.class];
-    RWFixtureKeyStore *direct=[RWFixtureKeyStore new], *gateway=[RWFixtureKeyStore new];
-    direct.fixtureKey=@"fixture-only"; gateway.fixtureKey=@"gateway-fixture";
-    RWJev *jev=[[RWJev alloc] initWithConfiguration:config typeSafeStore:direct gatewayStore:gateway];
+    RWFixtureKeyStore *direct=[RWFixtureKeyStore new];
+    direct.fixtureKey=@"fixture-only";
+    RWJev *jev=[[RWJev alloc] initWithConfiguration:config typeSafeStore:direct];
     NSArray *words=@[@"邮箱",@"油箱"]; __block NSInteger outcome=-1;
     BOOL (^allow)(void)=^BOOL{return YES;};
     void (^result)(NSInteger)=^(NSInteger n){outcome=n;};
@@ -1181,6 +1302,7 @@ int RWJevTests(NSString *dataDir) {
     [jev settingsChanged]; fixtureStatus=200;
     NSString *dir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     CHECK([RWEngine startWithData:dataDir user:dir]);
+    CHECK(!setenv("RIMEWHALE_STATS_DIR",dir.fileSystemRepresentation,1));
     NSString *suite=[@"test.rimewhale.jev." stringByAppendingString:NSUUID.UUID.UUIDString];
     NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
     [d setBool:NO forKey:RWJevEnabled]; [d setBool:NO forKey:@"privateMode"]; [d setObject:@"" forKey:@"ollamaModel"];
@@ -1191,6 +1313,7 @@ int RWJevTests(NSString *dataDir) {
     [s cancel];
     [d setBool:YES forKey:RWJevEnabled];
     CHECK(RWActiveJevProvider(d)==RWJevTypeSafe); // settings from 0.2.0
+    [d setBool:YES forKey:RWModelStatsEnabled];
     [NSNotificationCenter.defaultCenter postNotificationName:RWModelSettingsChanged object:d];
     type(s,h,@"qiche"); CHECK(choose(s,h,@"汽车")); type(s,h,@"youxiang");
     NSUInteger oil=[[s.choices valueForKey:@"text"] indexOfObject:@"油箱"]; CHECK(oil<16);
@@ -1198,6 +1321,10 @@ int RWJevTests(NSString *dataDir) {
     spin(0.5); CHECK(fixtureCount==before+1 && [s.suggestedWord isEqual:@"油箱"]);
     CHECK([s.choices.firstObject.text isEqual:@"邮箱"]);
     CHECK(press(s,h,@"\t",48,0) && [h.document hasSuffix:@"汽车油箱"]);
+    NSDictionary *jevMetrics=RWModelStats.summary[@"TypeSafe Jev"];
+    CHECK([jevMetrics[@"calls"] intValue]==1 && [jevMetrics[@"hit"] intValue]==1 && [jevMetrics[@"ms"] doubleValue]>=0);
+    NSString *log=[NSString stringWithContentsOfURL:RWModelStats.logURL encoding:NSUTF8StringEncoding error:nil];
+    for (NSString *private in @[@"油箱",@"汽车",@"youxiang",@"fixture-only"]) CHECK(![log containsString:private]);
     before=fixtureCount;
     type(s,h,@"qiche"); [s setPrivate:YES]; spin(0.3); CHECK(fixtureCount==before);
     type(s,h,@"qiche"); CHECK(choose(s,h,@"汽车")); type(s,h,@"youxiang"); spin(0.3);
@@ -1206,33 +1333,20 @@ int RWJevTests(NSString *dataDir) {
     [s cancel]; spin(0.3); CHECK(fixtureCount==before);
     // Change provider before the debounce expires. Text already composed for the old route stays local.
     type(s,h,@"qiche"); CHECK(choose(s,h,@"汽车")); type(s,h,@"youxiang");
-    RWSetJevProvider(d,RWJevVercel); spin(0.3); CHECK(fixtureCount==before);
+    RWSetJevProvider(d,RWJevOff); spin(0.3); CHECK(fixtureCount==before);
     [s cancel];
     NSUserDefaults *reopened=[[NSUserDefaults alloc] initWithSuiteName:suite];
-    CHECK(RWActiveJevProvider(reopened)==RWJevVercel);
-    type(s,h,@"qiche"); CHECK(choose(s,h,@"汽车")); type(s,h,@"youxiang");
-    spin(0.5); CHECK(fixtureCount==before+1 && [s.suggestedWord isEqual:@"油箱"]);
-    CHECK([fixtureRequest.URL.absoluteString isEqual:@"https://ai-gateway.vercel.sh/typesafe/v1/systemone"]);
-    CHECK([[fixtureRequest valueForHTTPHeaderField:@"Authorization"] isEqual:@"Bearer gateway-fixture"]);
-    body=bodyOfRequest(fixtureRequest);
-    CHECK([body[@"model"] isEqual:@"typesafe-ai/jev"] && [body[@"state"][@"拼音"] isEqual:@"youxiang"]);
-    CHECK([s.choices.firstObject.text isEqual:@"邮箱"]);
-    CHECK(press(s,h,@"\t",48,0) && [h.document hasSuffix:@"汽车油箱"]);
-    before=fixtureCount;
-    [s setPrivate:YES]; type(s,h,@"qiche"); CHECK(choose(s,h,@"汽车")); type(s,h,@"youxiang");
-    spin(0.3); CHECK(fixtureCount==before && !s.suggestedWord);
-    [s setPrivate:NO]; type(s,h,@"qiche"); CHECK(choose(s,h,@"汽车")); type(s,h,@"youxiang");
-    RWSetJevProvider(d,RWJevOff); spin(0.3); CHECK(fixtureCount==before && !s.suggestedWord);
-    [s cancel]; gateway.fixtureKey=nil; RWSetJevProvider(d,RWJevVercel);
+    CHECK(RWActiveJevProvider(reopened)==RWJevOff);
+    [s cancel]; direct.fixtureKey=nil; RWSetJevProvider(d,RWJevTypeSafe);
     type(s,h,@"qiche"); CHECK(choose(s,h,@"汽车")); type(s,h,@"youxiang");
     spin(0.45); CHECK(fixtureCount==before && [jev.lastIssue containsString:@"密钥"]);
     CHECK(!s.suggestedWord && [s.choices.firstObject.text isEqual:@"邮箱"]);
     CHECK(press(s,h,@" ",49,0) && [h.document hasSuffix:@"汽车邮箱"]);
-    [jev settingsChanged]; gateway.fixtureKey=@"gateway-fixture"; fixtureStatus=402; outcome=-1;
-    [jev request:words code:@"youxiang" context:@"汽车" provider:RWJevVercel maySend:allow completion:result];
-    spin(0.5); CHECK(outcome==-1 && [jev.lastIssue containsString:@"Vercel"]);
+    [jev settingsChanged]; direct.fixtureKey=@"fixture-only"; fixtureStatus=402; outcome=-1;
+    [jev request:words code:@"youxiang" context:@"汽车" provider:RWJevTypeSafe maySend:allow completion:result];
+    spin(0.5); CHECK(outcome==-1 && [jev.lastIssue containsString:@"TypeSafe"]);
     before=fixtureCount;
-    [jev request:words code:@"youxiang" context:@"汽车" provider:RWJevVercel maySend:allow completion:result];
+    [jev request:words code:@"youxiang" context:@"汽车" provider:RWJevTypeSafe maySend:allow completion:result];
     spin(0.3); CHECK(fixtureCount==before);
     [s cancel]; [d setObject:@"qwen3.8:latest" forKey:@"ollamaModel"]; RWSetJevProvider(d,RWJevOff);
     CHECK([RWModelStatus(d) isEqual:@"本地 LLM"]);
@@ -1254,7 +1368,7 @@ int RWJevTests(NSString *dataDir) {
     CHECK(press(s,h,@"\t",48,0) && [h.document hasSuffix:@"汽车油箱"]);
     if ([RWPG200 installed]) {
         [s leave]; [d setBool:YES forKey:@"jevWithPG200"]; [d setBool:YES forKey:@"pg200AutoFirst"];
-        RWJev *hybridJev=[[RWJev alloc] initWithConfiguration:config typeSafeStore:direct gatewayStore:gateway];
+        RWJev *hybridJev=[[RWJev alloc] initWithConfiguration:config typeSafeStore:direct];
         RWSession *hybrid=[[RWSession alloc] initWithClient:(id)h learning:nil panel:nil defaults:d jev:hybridJev];
         fixtureConfidence=@0.80; before=fixtureCount;
         for (int trial=0;trial<2;trial++) {
@@ -1276,7 +1390,7 @@ int RWJevTests(NSString *dataDir) {
     fixtureConfidence=nil;
     [s leave]; [jev close]; [d removePersistentDomainForName:suite];
     [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
-    puts("PASS: direct and Vercel HTTPS routes, separate auth, 0.2 migration, offline default, Tab commit, abstention, 401/402 backoff, missing gateway key, private mode and provider-switch cancellation (intercepted transport).");
+    puts("PASS: direct TypeSafe HTTPS route and auth, 0.2 migration, offline default, Tab commit, abstention, 401/402 backoff, missing API key, private mode and provider-switch cancellation (intercepted transport).");
     return 0;
 }
 // Text already in the editor is a local-model input, distinct from the
@@ -1284,15 +1398,17 @@ int RWJevTests(NSString *dataDir) {
 int RWPG200Tests(NSString *dataDir) {
     NSString *dir=[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     CHECK([RWPG200 installed] && [RWEngine startWithData:dataDir user:dir]);
+    CHECK(!setenv("RIMEWHALE_STATS_DIR",dir.fileSystemRepresentation,1));
     NSString *suite=[@"test.rimewhale.pg200." stringByAppendingString:NSUUID.UUID.UUIDString];
     NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [d setBool:YES forKey:RWModelStatsEnabled];
     [d setBool:NO forKey:RWJevEnabled]; [d setBool:YES forKey:@"pg200Enabled"];
     [d setBool:YES forKey:@"pg200AutoFirst"];
     RWTestHost *h=[RWTestHost new];
     NSURLSessionConfiguration *config=NSURLSessionConfiguration.ephemeralSessionConfiguration;
     config.protocolClasses=@[RWFixtureProtocol.class];
     RWFixtureKeyStore *store=[RWFixtureKeyStore new]; store.fixtureKey=@"fixture";
-    RWJev *jev=[[RWJev alloc] initWithConfiguration:config typeSafeStore:store gatewayStore:store];
+    RWJev *jev=[[RWJev alloc] initWithConfiguration:config typeSafeStore:store];
     RWLearning *habits=[[RWLearning alloc] initWithPath:[dir stringByAppendingPathComponent:@"preferences.sqlite3"]];
     RWSession *s=[[RWSession alloc] initWithClient:(id)h learning:habits panel:nil defaults:d jev:jev];
     [s setTraditional:NO]; [s setMode:RWChinese];
@@ -1307,6 +1423,7 @@ int RWPG200Tests(NSString *dataDir) {
     compose(prefix,@"lihua"); settle();
     CHECK([s.choices.firstObject.text isEqual:@"理化"]);
     CHECK(press(s,h,@" ",49,0) && [h.document isEqual:[prefix stringByAppendingString:@"理化"]]);
+    CHECK([RWModelStats.summary[@"PG200"][@"hit"] intValue]==1);
     [d setBool:NO forKey:@"pg200AutoFirst"]; compose(prefix,@"lihua"); settle();
     CHECK([s.choices.firstObject.text isEqual:@"梨花"] && [s.suggestedWord isEqual:@"理化"]);
     CHECK(press(s,h,@"\t",48,0) && [h.document hasSuffix:@"理化"]);
@@ -1318,7 +1435,7 @@ int RWPG200Tests(NSString *dataDir) {
     compose([prefix stringByAppendingString:@"\n"],@"lihua"); spin(0.1); CHECK(!s.pg200Finished && !s.suggestedWord);
     [s setPrivate:YES]; compose(prefix,@"lihua"); spin(0.1); CHECK(!s.pg200Finished && !s.suggestedWord);
     [s setPrivate:NO]; compose(prefix,@"lihua"); NSUInteger sent=fixtureCount;
-    RWSetJevProvider(d,RWJevVercel); spin(0.35);
+    RWSetJevProvider(d,RWJevTypeSafe); spin(0.35);
     CHECK(!s.pg200Finished && !s.suggestedWord && fixtureCount==sent);
     RWSetJevProvider(d,RWJevOff);
     for (int n=0;n<2;n++) [habits accept:@"梨花" code:@"lihua" script:NO cue:nil explicit:YES generated:NO oldWord:nil oldCode:nil deletionDebit:0];
@@ -1334,21 +1451,15 @@ int RWPG200Tests(NSString *dataDir) {
 int RWKeyTest(void) {
     NSString *service=[@"test.rimewhale." stringByAppendingString:NSUUID.UUID.UUIDString];
     RWJevKeyStore *store=[[RWJevKeyStore alloc] initWithService:service provider:RWJevTypeSafe];
-    RWJevKeyStore *gateway=[[RWJevKeyStore alloc] initWithService:service provider:RWJevVercel];
     @try {
         OSStatus status=errSecSuccess;
         CHECK([store saveKey:@"synthetic-fixture-A"]==errSecSuccess);
         CHECK([[store readKey:&status] isEqual:@"synthetic-fixture-A"] && status==errSecSuccess);
-        CHECK(![gateway readKey:&status] && status==errSecItemNotFound);
-        CHECK([gateway saveKey:@"gateway-fixture"]==errSecSuccess);
         CHECK([store saveKey:@"synthetic-fixture-B"]==errSecSuccess);
         CHECK([[store readKey:&status] isEqual:@"synthetic-fixture-B"]);
         CHECK([store removeKey]==errSecSuccess);
         CHECK(![store readKey:&status] && status==errSecItemNotFound);
-        CHECK([[gateway readKey:&status] isEqual:@"gateway-fixture"]);
-        CHECK([gateway removeKey]==errSecSuccess);
-        CHECK(![gateway readKey:&status] && status==errSecItemNotFound);
-    } @finally { [store removeKey]; [gateway removeKey]; }
+    } @finally { [store removeKey]; }
     puts("PASS: macOS Keychain add, read, update and delete with a unique temporary synthetic credential.");
     return 0;
 }

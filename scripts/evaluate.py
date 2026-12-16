@@ -23,7 +23,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def evaluate_jev(row, key, model, client, *, gateway=False):
+def evaluate_jev(row, key, model, client):
     # Data sent to the provider is reconstructed from the verified public fixture.
     candidates = row["candidates"]
     if not row["model_context"] or len(candidates) < 2:
@@ -34,8 +34,7 @@ def evaluate_jev(row, key, model, client, *, gateway=False):
             "questions": {"word": {"type": "choice",
                           "instructions": "哪个候选接在上文末尾语义最自然？无法判断时选 none。",
                           "criteria": criteria}}}
-    endpoint = ("https://ai-gateway.vercel.sh/typesafe/v1/systemone" if gateway
-                else "https://api.typesafe.ai/v1/systemone")
+    endpoint = "https://api.typesafe.ai/v1/systemone"
     request = urllib.request.Request(
         endpoint, json.dumps(body, ensure_ascii=False).encode(),
         {"Authorization": "Bearer " + key, "Content-Type": "application/json"})
@@ -60,17 +59,13 @@ def evaluate_jev(row, key, model, client, *, gateway=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--provider", choices=["base", "offline", "pg200", "apple", "nova", "nova-only", "ollama", "jev", "vercel"], default="base")
+    parser.add_argument("--provider", choices=["base", "offline", "pg200", "apple", "nova", "nova-only", "ollama", "jev"], default="base")
     parser.add_argument("--model", help="Ollama tag or Jev model ID")
     parser.add_argument("--split", choices=["calibration", "acceptance"], default="acceptance")
     parser.add_argument("--cases", type=Path, help="Local copy of the pinned public corpus")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    if args.provider == "vercel":
-        key = os.environ.get("AI_GATEWAY_API_KEY")
-        if not key:
-            parser.error("Vercel AI Gateway requires AI_GATEWAY_API_KEY in this process.")
-    elif args.provider == "jev":
+    if args.provider == "jev":
         key = os.environ.get("TYPESAFE_API_KEY") or os.environ.get("JEV_API_KEY")
         if not key:
             parser.error("Official Jev requires TYPESAFE_API_KEY or JEV_API_KEY in this process.")
@@ -100,10 +95,9 @@ def main():
             total = 0
             for line in process.stdout:
                 row = json.loads(line)
-                if args.provider in ("jev", "vercel"):
-                    gateway = args.provider == "vercel"
-                    model = args.model or ("typesafe-ai/jev" if gateway else "jev-latest")
-                    evaluate_jev(row, key, model, client, gateway=gateway)
+                if args.provider == "jev":
+                    model = args.model or "jev-latest"
+                    evaluate_jev(row, key, model, client)
                 print(json.dumps(row, ensure_ascii=False), file=output)
                 total += 1
             if process.wait() or total != len(selected):

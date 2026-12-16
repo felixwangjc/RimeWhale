@@ -1,3 +1,4 @@
+#import "ModelStats.h"
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
 
@@ -5,7 +6,7 @@ FOUNDATION_EXPORT NSString *const RWJevEnabled;
 FOUNDATION_EXPORT NSString *const RWModelSettingsChanged;
 FOUNDATION_EXPORT void RWNotifySettings(NSUserDefaults *defaults);
 typedef NS_ENUM(NSInteger, RWJevProvider) {
-    RWJevOff, RWJevTypeSafe, RWJevVercel
+    RWJevOff, RWJevTypeSafe
 };
 FOUNDATION_EXPORT RWJevProvider RWActiveJevProvider(NSUserDefaults *defaults);
 FOUNDATION_EXPORT void RWSetJevProvider(NSUserDefaults *defaults, RWJevProvider provider);
@@ -22,7 +23,8 @@ FOUNDATION_EXPORT void RWSetJevProvider(NSUserDefaults *defaults, RWJevProvider 
 FOUNDATION_EXPORT BOOL RWJevShouldPromote(NSInteger index, double confidence, double probability);
 
 @interface RWJev : NSObject <NSURLSessionTaskDelegate>
-- (instancetype)initWithConfiguration:(NSURLSessionConfiguration *)configuration typeSafeStore:(RWJevKeyStore *)direct gatewayStore:(RWJevKeyStore *)gateway;
+@property(strong) RWModelStats *stats;
+- (instancetype)initWithConfiguration:(NSURLSessionConfiguration *)configuration typeSafeStore:(RWJevKeyStore *)direct;
 - (void)request:(NSArray<NSString *> *)choices code:(NSString *)code context:(NSString *)context
        provider:(RWJevProvider)provider maySend:(BOOL (^)(void))maySend completion:(void (^)(NSInteger))completion;
 - (void)cancel;
@@ -31,4 +33,5 @@ FOUNDATION_EXPORT BOOL RWJevShouldPromote(NSInteger index, double confidence, do
 - (void)settingsChanged;
 @property(readonly,copy) NSString *lastIssue;
 @property(readonly) double confidence, probability;
+@property(readonly) BOOL cached;
 @end

@@ -1,4 +1,5 @@
 #import "ModelStore.h"
+#import "Offline.h"
 #import "Session.h"
 #import "English.h"
 #import "Jev.h"
@@ -70,7 +71,6 @@ static BOOL prepareInput(void) {
 - (void)showPreferences:(id)sender { RWOpenSettings(); }
 - (void)selectModel:(id)sender { RWOpenConfiguration(@"--configure-local",nil); }
 - (void)selectTypeSafe:(id)sender { RWOpenConfiguration(@"--configure-typesafe",_session.jevIssue); }
-- (void)selectGateway:(id)sender { RWOpenConfiguration(@"--configure-vercel",_session.jevIssue); }
 - (void)disableJev:(id)sender { RWSetJevProvider(NSUserDefaults.standardUserDefaults,RWJevOff); }
 
 static void configureLocalModel(void (^finished)(void)) {
@@ -135,11 +135,9 @@ static void configureLocalModel(void (^finished)(void)) {
 static void configureJev(RWJevProvider provider, NSString *issue, void (^finished)(BOOL)) {
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
     NSAlert *alert=[NSAlert new];
-    BOOL gateway=provider==RWJevVercel;
-    NSString *name=gateway ? @"Vercel AI Gateway" : @"TypeSafe";
+    NSString *name=@"TypeSafe";
     alert.messageText=[NSString stringWithFormat:@"通过 %@ 使用 Jev",name];
-    NSString *info=gateway ? @"启用后，最近的上文、拼码和最多 16 个候选会经 Vercel AI Gateway 发送给 TypeSafe Jev，费用计入 Vercel 账户。" :
-                             @"启用后，最近的上文、拼码和最多 16 个候选会发送给 TypeSafe Jev，费用计入 TypeSafe 账户。";
+    NSString *info=@"启用后，最近的上文、拼码和最多 16 个候选会发送给 TypeSafe Jev，费用计入 TypeSafe 账户。";
     if (RWActiveJevProvider(defaults)==provider && issue.length) info=[info stringByAppendingFormat:@"\n上次请求：%@",issue];
     alert.informativeText=info;
     NSSecureTextField *field=[[NSSecureTextField alloc] initWithFrame:NSMakeRect(0,0,330,24)];
@@ -184,8 +182,8 @@ static void configureJev(RWJevProvider provider, NSString *issue, void (^finishe
     if (!_commandMenu) {
         _commandMenu=[[NSMenu alloc] initWithTitle:[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleName"]];
         _commandMenu.autoenablesItems=NO;
-        NSArray *titles=@[@"设置…",@"",@"中英自动",@"中文",@"智能英文",@"英文直通",@"繁體輸出",@"暂停学习和模型建议",@"本地模型…",@"云端 Jev · TypeSafe 直连…",@"云端 Jev · Vercel AI Gateway…",@"关闭云端建议"];
-        SEL actions[]={@selector(showPreferences:),NULL,@selector(chooseAuto:),@selector(chooseChinese:),@selector(chooseEnglish:),@selector(chooseDirectEnglish:),@selector(chooseScript:),@selector(choosePrivate:),@selector(selectModel:),@selector(selectTypeSafe:),@selector(selectGateway:),@selector(disableJev:)};
+        NSArray *titles=@[@"设置…",@"",@"中英自动",@"中文",@"智能英文",@"英文直通",@"繁體輸出",@"暂停学习和模型建议",@"本地模型…",@"云端 Jev · TypeSafe 直连…",@"关闭云端建议"];
+        SEL actions[]={@selector(showPreferences:),NULL,@selector(chooseAuto:),@selector(chooseChinese:),@selector(chooseEnglish:),@selector(chooseDirectEnglish:),@selector(chooseScript:),@selector(choosePrivate:),@selector(selectModel:),@selector(selectTypeSafe:),@selector(disableJev:)};
         for (NSUInteger i=0;i<titles.count;i++) {
             if (i==1 || i==6 || i==8) [_commandMenu addItem:NSMenuItem.separatorItem];
             NSMenuItem *item=[_commandMenu addItemWithTitle:titles[i] action:actions[i] keyEquivalent:@""];
@@ -207,7 +205,6 @@ static void configureJev(RWJevProvider provider, NSString *issue, void (^finishe
             (action==@selector(chooseScript:) && [d boolForKey:@"traditional"]) ||
             (action==@selector(choosePrivate:) && [d boolForKey:@"privateMode"]) ||
             (action==@selector(selectTypeSafe:) && provider==RWJevTypeSafe) ||
-            (action==@selector(selectGateway:) && provider==RWJevVercel) ||
             (action==@selector(disableJev:) && provider==RWJevOff);
         item.state=checked ? NSControlStateValueOn : NSControlStateValueOff;
     }
@@ -243,8 +240,7 @@ int main(int argc, const char **argv) {
         if (argc==3 && !strcmp(argv[1],"--test-generation")) return RWGenerationBenchmark(data,@(argv[2]));
         BOOL preferences=argc==2 && !strcmp(argv[1],"--settings");
         BOOL local=argc==2 && !strcmp(argv[1],"--configure-local");
-        if (preferences || local || ((argc==2 || argc==3) && (!strcmp(argv[1],"--configure-typesafe") || !strcmp(argv[1],"--configure-vercel")))) {
-            RWJevProvider provider=!strcmp(argv[1],"--configure-typesafe") ? RWJevTypeSafe : RWJevVercel;
+        if (preferences || local || ((argc==2 || argc==3) && !strcmp(argv[1],"--configure-typesafe"))) {
             [NSApplication sharedApplication];
             [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
             NSMenu *main=[NSMenu new], *edit=[[NSMenu alloc] initWithTitle:@"编辑"];
@@ -256,7 +252,7 @@ int main(int argc, const char **argv) {
                 [NSApp activateIgnoringOtherApps:YES];
                 if (preferences) { RWShowPreferences(); exit(0); }
                 if (local) { configureLocalModel(^{ exit(0); }); return; }
-                configureJev(provider,argc==3 ? @(argv[2]) : nil,^(BOOL enabled){
+                configureJev(RWJevTypeSafe,argc==3 ? @(argv[2]) : nil,^(BOOL enabled){
                     [NSUserDefaults.standardUserDefaults synchronize];
                     exit(enabled ? 0 : 2);
                 });
@@ -342,6 +338,7 @@ int main(int argc, const char **argv) {
             }
             return enabled ? 0 : 2;
         }
+        if (argc>1 && !strncmp(argv[1],"--",2)) return 2;
         [NSApplication sharedApplication];
         server=[[IMKServer alloc] initWithName:@"RimeWhale_Connection" bundleIdentifier:NSBundle.mainBundle.bundleIdentifier];
         if (!server) return 2;
@@ -351,6 +348,8 @@ int main(int argc, const char **argv) {
                 if ([senderPID isKindOfClass:NSNumber.class] && senderPID.intValue==NSProcessInfo.processInfo.processIdentifier) return;
                 NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
                 [defaults synchronize];
+                [RWOffline releaseIfRemoved];
+                [RWPG200 releaseRemovedModels];
                 [NSNotificationCenter.defaultCenter postNotificationName:RWModelSettingsChanged object:defaults];
             }];
         [NSApp run];

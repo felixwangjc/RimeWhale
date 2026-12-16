@@ -8,8 +8,9 @@
     const uint32_t *_units;
     NSUInteger _count;
 }
+static RWOffline *model;
++ (void)releaseIfRemoved { if (![RWModelStore installed:@"wanxiang"]) model=nil; }
 + (instancetype)installedModel {
-    static RWOffline *model;
     if (!model) {
         NSURL *url=[RWModelStore installed:@"wanxiang"];
         if (url) model=[[RWOffline alloc] initWithURL:url];
@@ -56,6 +57,10 @@ static uint32_t nodeOffset(uint32_t unit) { return (unit>>10)<<((unit&(1u<<9))>>
     return (_units[index]&0x7fffffffu)/10000.0;
 }
 - (NSInteger)suggestion:(NSArray<NSString *> *)words context:(NSString *)context traditional:(BOOL)traditional {
+    return [self suggestion:words context:context traditional:traditional prediction:NULL];
+}
+- (NSInteger)suggestion:(NSArray<NSString *> *)words context:(NSString *)context traditional:(BOOL)traditional prediction:(NSInteger *)prediction {
+    if (prediction) *prediction=NSNotFound;
     if (words.count<2 || !context.length) return NSNotFound;
     if (traditional) context=[context stringByApplyingTransform:@"Traditional-Simplified" reverse:NO];
     double best=-INFINITY, first=-INFINITY;
@@ -79,6 +84,7 @@ static uint32_t nodeOffset(uint32_t unit) { return (unit>>10)<<((unit&(1u<<9))>>
         if (!i) first=score;
         if (score>best) { best=score; chosen=i; }
     }
+    if (prediction && best>0) *prediction=chosen;
     return chosen && best>fmax(0,first+1) ? (NSInteger)chosen : NSNotFound;
 }
 @end
