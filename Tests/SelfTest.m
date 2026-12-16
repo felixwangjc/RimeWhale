@@ -95,14 +95,14 @@ static int glossTests(void) {
     type(s,host,@"apple");
     CHECK([panel.details.firstObject containsString:@"苹果"]);
     CHECK([RWEnglishGloss(@"Algorithm") containsString:@"算法"]);
-    panel.selectRow(0,NO); CHECK([host.document isEqual:@"apple"]);
-    [s setMode:RWChinese];
+    panel.selectRow(0,NO); CHECK([host.document isEqual:@"apple "]);
+    [s setMode:RWAuto];
     CHECK([RWChineseGloss(@"郵箱") isEqual:@"mailbox"]);
     CHECK([RWChineseGloss(@"油箱") isEqual:@"fuel tank"]);
     CHECK([RWChineseGloss(@"電腦") isEqual:@"computer"]);
     type(s,host,@"pingguo");
     CHECK([panel.rows.firstObject isEqual:@"苹果"] && [panel.details.firstObject isEqual:@"apple"]);
-    panel.selectRow(0,YES); CHECK([host.document isEqual:@"appleapple"]);
+    panel.selectRow(0,YES); CHECK([host.document isEqual:@"apple apple"]);
     [s setMode:RWAuto]; type(s,host,@"suanfa");
     CHECK([panel.details.firstObject isEqual:@"algorithm"]);
     CHECK(press(s,host,@"\r",36,NSEventModifierFlagOption) && [host.document hasSuffix:@"applealgorithm"]);
@@ -120,7 +120,7 @@ static int sessionTests(NSString *dir) {
     NSUserDefaults *defaults=[[NSUserDefaults alloc] initWithSuiteName:suite];
     [defaults setBool:NO forKey:RWJevEnabled];
     RWSession *s=[[RWSession alloc] initWithClient:(id)host learning:learning panel:nil defaults:defaults];
-    [s setMode:RWChinese];
+    [s setMode:RWAuto];
     flags(s,56,NSEventModifierFlagShift); flags(s,56,0); CHECK(s.mode==RWEnglish);
     [defaults setObject:@{@"brb":@"be right back"} forKey:@"englishExpansions"];
     for (NSArray *sample in @[@[@"conectivity",@"connectivity"],@[@"kerrage",@"courage"],@[@"cerrage",@"courage"],
@@ -129,15 +129,14 @@ static int sessionTests(NSString *dir) {
         NSUInteger rank=[[s.choices valueForKey:@"text"] indexOfObject:sample[1]];
         fprintf(stderr,"English %s → %s: rank %ld\n",[sample[0] UTF8String],[sample[1] UTF8String],rank==NSNotFound ? -1L : (long)rank+1);
         CHECK(choose(s,host,sample[1]));
-        CHECK([host.document hasSuffix:sample[1]] && host.markedRange.location==NSNotFound);
+        CHECK([host.document hasSuffix:[sample[1] stringByAppendingString:@" "]] && host.markedRange.location==NSNotFound);
     }
     CHECK([RWEnglishDefinition(@"algorithm") containsString:@"算法"]);
     type(s,host,@"hell"); CHECK([s.choices.firstObject.text isEqual:@"hell"]);
-    CHECK(choose(s,host,@"hello") && [host.document hasSuffix:@"hello"]);
-    CHECK(!press(s,host,@" ",49,0) && [host.document hasSuffix:@"hello "]);
-    type(s,host,@"Hello"); press(s,host,@" ",49,0); CHECK([host.document hasSuffix:@"hello Hello"]);
-    type(s,host,@"brb"); press(s,host,@"\r",36,0); CHECK([host.document hasSuffix:@"be right back"]);
-    type(s,host,@"brb"); press(s,host,@"",48,0); CHECK([host.document hasSuffix:@"be right backbe right back"]);
+    CHECK(choose(s,host,@"hello") && [host.document hasSuffix:@"hello "]);
+    type(s,host,@"Hello"); press(s,host,@" ",49,0); CHECK([host.document hasSuffix:@"hello Hello "]);
+    type(s,host,@"brb"); press(s,host,@"\r",36,0); CHECK([host.document hasSuffix:@"be right back "]);
+    type(s,host,@"brb"); press(s,host,@"",48,0); CHECK([host.document hasSuffix:@"be right back be right back "]);
     for (NSNumber *pageSize in @[@3,@5,@9]) {
         [defaults setInteger:pageSize.integerValue forKey:@"candidatesPerPage"];
         type(s,host,@"pro");
@@ -149,17 +148,19 @@ static int sessionTests(NSString *dir) {
         CHECK(press(s,host,@".",47,0) && press(s,host,@"，",43,0));
         CHECK(press(s,host,@"。",47,0) && press(s,host,@",",43,0));
         CHECK(press(s,host,@".",47,0) && [host.document isEqual:marked]);
-        CHECK(press(s,host,@"1",18,0) && [host.document hasSuffix:nextWord]);
-        CHECK(!press(s,host,@".",47,0) && [host.document hasSuffix:@"."]);
+        CHECK(press(s,host,@"1",18,0) && [host.document hasSuffix:[nextWord stringByAppendingString:@" "]]);
+        CHECK(press(s,host,@".",47,0) && [host.document hasSuffix:[nextWord stringByAppendingString:@"."]]);
     }
     [defaults setInteger:5 forKey:@"candidatesPerPage"];
+    type(s,host,@"hello"); CHECK(press(s,host,@" ",49,0));
+    CHECK(!press(s,host,@" ",49,0) && !press(s,host,@",",43,0) && [host.document hasSuffix:@"hello  ,"]);
     type(s,host,@"RimeWhaleTestWord"); press(s,host,@".",47,0);
     CHECK([host.document hasSuffix:@"RimeWhaleTestWord."]);
     type(s,host,@"brb"); press(s,host,@"",53,0); CHECK([host.document hasSuffix:@"RimeWhaleTestWord."]);
     [host.document setString:@""]; host.selectedRange=NSMakeRange(0,0);
-    flags(s,60,NSEventModifierFlagShift); flags(s,60,0); CHECK(s.mode==RWChinese);
+    flags(s,60,NSEventModifierFlagShift); flags(s,60,0); CHECK(s.mode==RWAuto);
     flags(s,56,NSEventModifierFlagShift); press(s,host,@"A",0,NSEventModifierFlagShift); flags(s,56,0);
-    CHECK(s.mode==RWChinese); [s cancel];
+    CHECK(s.mode==RWAuto); [s cancel];
     type(s,host,@"shi"); NSUInteger size=RWCandidatesPerPage(defaults);
     CHECK(s.choices.count>size); NSString *secondPage=s.choices[size].text;
     CHECK(press(s,host,@".",47,0) && press(s,host,@",",43,0) && press(s,host,@"。",47,0));
@@ -231,7 +232,7 @@ static int sessionTests(NSString *dir) {
     type(s,host,@"Hi"); CHECK([host.document hasSuffix:@"Hi"]);
     RWSession *next=[[RWSession alloc] initWithClient:(id)host learning:learning panel:nil defaults:defaults];
     CHECK(next.mode==RWEnglish);
-    [s setMode:RWChinese];
+    [s setMode:RWAuto];
     [s setPrivate:YES]; type(s,host,@"pingguo"); press(s,host,@" ",49,0);
     sqlite3_prepare_v2(conn,"SELECT count(*) FROM choice_evidence WHERE code='pingguo'",-1,&query,NULL);
     CHECK(sqlite3_step(query)==SQLITE_ROW && sqlite3_column_int(query,0)==0); sqlite3_finalize(query); sqlite3_close(conn);
@@ -357,7 +358,7 @@ static int deletionTests(NSString *dir) {
     RWLearning *learning=[[RWLearning alloc] initWithPath:db];
     RWTestHost *h=[RWTestHost new];
     RWSession *s=[[RWSession alloc] initWithClient:(id)h learning:learning panel:nil defaults:d];
-    [s setMode:RWChinese]; [s setTraditional:NO];
+    [s setMode:RWAuto]; [s setTraditional:NO];
     sqlite3 *reader=NULL; CHECK(sqlite3_open_v2(db.fileSystemRepresentation,&reader,SQLITE_OPEN_READONLY,NULL)==SQLITE_OK);
     double (^score)(NSString *,NSString *,BOOL)=^double(NSString *code,NSString *word,BOOL contextual){
         sqlite3_stmt *q=NULL; double value=0;
@@ -429,7 +430,7 @@ static int generationTests(NSString *dir) {
     RWSession *s=[[RWSession alloc] initWithClient:(id)h learning:learning panel:nil defaults:d];
     RWStubGenerator *stub=[RWStubGenerator new]; [s setValue:stub forKey:@"model"];
     NSUInteger mods=NSEventModifierFlagControl|NSEventModifierFlagOption;
-    [s setTraditional:NO]; [s setMode:RWChinese]; type(s,h,@"nihao");
+    [s setTraditional:NO]; [s setMode:RWAuto]; type(s,h,@"nihao");
     NSString *base=s.choices.firstObject.text;
     CHECK(press(s,h,@"t",17,mods) && [stub.input isEqual:base]);
     stub.answer(@"Hello",@"mock");
@@ -531,15 +532,15 @@ static int englishLearningTests(NSString *dir) {
     RWLearning *learning=[[RWLearning alloc] initWithPath:db];
     RWTestHost *h=[RWTestHost new];
     RWSession *s=[[RWSession alloc] initWithClient:(id)h learning:learning panel:nil defaults:d];
-    [s setMode:RWChinese]; [s setMode:RWEnglishDirect];
+    [s setMode:RWAuto];
     flags(s,60,NSEventModifierFlagShift); flags(s,60,0); CHECK(s.mode==RWEnglish);
-    flags(s,56,NSEventModifierFlagShift); flags(s,56,0); CHECK(s.mode==RWChinese);
-    flags(s,56,NSEventModifierFlagShift); flags(s,56,0);
     for (NSArray *pair in @[@[@"integ",@"integration"],@[@"sched",@"scheduler"],@[@"progr",@"programming"]]) {
         type(s,h,pair[0]); NSString *wrong=s.choices.firstObject.text;
         CHECK(![wrong isEqual:pair[1]]);
         CHECK(choose(s,h,wrong)); // The mistaken selection is positive evidence until corrected.
-        h.selectedRange=NSMakeRange(h.document.length-wrong.length,wrong.length);
+        CHECK([h.document hasSuffix:[wrong stringByAppendingString:@" "]]);
+        NSUInteger erase=wrong.length+1;
+        h.selectedRange=NSMakeRange(h.document.length-erase,erase);
         CHECK(!press(s,h,@"",51,0));
         type(s,h,pair[1]); CHECK(choose(s,h,pair[1])); // Re-enter with the full spelling.
         type(s,h,pair[0]); CHECK([s.choices.firstObject.text isEqual:pair[1]]);
@@ -549,7 +550,7 @@ static int englishLearningTests(NSString *dir) {
     // The long word exceeds the Chinese learning limit. Keep its history across a real separator.
     for (NSUInteger i=0;i<3;i++) { type(s,h,@"confiden"); CHECK(choose(s,h,@"confidentiality")); }
     type(s,h,@"Confiden"); CHECK([s.choices.firstObject.text isEqual:@"Confidentiality"]);
-    CHECK(press(s,h,@" ",49,0)); CHECK(!press(s,h,@" ",49,0)); press(s,h,@"",51,0);
+    CHECK(press(s,h,@" ",49,0)); CHECK([h.document hasSuffix:@"Confidentiality "]); press(s,h,@"",51,0);
     for (NSUInteger i=0;i<15;i++) press(s,h,@"",51,0);
     type(s,h,@"confiden"); CHECK(choose(s,h,@"confidence"));
     type(s,h,@"confiden"); CHECK([s.choices.firstObject.text isEqual:@"confidence"]); [s cancel];
@@ -560,7 +561,7 @@ static int englishLearningTests(NSString *dir) {
     RWSession *next=[[RWSession alloc] initWithClient:(id)h learning:opened panel:nil defaults:d];
     type(next,h,@"integ"); CHECK([next.choices.firstObject.text isEqual:@"integration"]);
     [next cancel]; [d removePersistentDomainForName:suite];
-    puts("PASS: Shift from direct enters smart English, three verified delete/retype demotions, separator and long-word edits, case, private mode and reopened database.");
+    puts("PASS: Smart English auto-space, three verified delete/retype demotions, separator and long-word edits, case, private mode and reopened database.");
     return 0;
 }
 
@@ -576,8 +577,12 @@ static int shiftTests(void) {
     RWSession *s=openSession();
     NSEventModifierFlags shift=NSEventModifierFlagShift, command=NSEventModifierFlagCommand;
     int failures=0;
-    for (NSNumber *start in @[@(RWChinese),@(RWAuto)]) {
-        RWMode origin=start.integerValue;
+    for (NSNumber *saved in @[@1,@0]) {
+        [d setObject:saved forKey:@"mode.test.editor"];
+        [d setObject:saved forKey:@"returnMode.test.editor"];
+        s=openSession();
+        CHECK(s.mode==RWAuto);
+        RWMode origin=s.mode;
         [s setMode:origin];
         flags(s,56,shift); flags(s,56,shift); flags(s,56,0); flags(s,56,0);
         if (s.mode!=RWEnglish) { fprintf(stderr,"FAIL: duplicate Shift down, mode %ld\n",(long)origin); failures++; }
@@ -599,36 +604,60 @@ static int shiftTests(void) {
     // downs when switching windows with Command-grave. Switch only on Shift up.
     for (NSNumber *side in @[@56,@60]) {
         unsigned short k=side.unsignedShortValue;
-        [s setMode:RWChinese];
+        [s setMode:RWAuto];
         flags(s,55,0); flags(s,k,shift); flags(s,55,0);
-        CHECK(s.mode==RWChinese);
+        CHECK(s.mode==RWAuto);
         flags(s,k,shift); flags(s,k,0); flags(s,k,0);
         CHECK(s.mode==RWEnglish);
         flags(s,k,shift); flags(s,55,0); flags(s,55,0);
         CHECK(s.mode==RWEnglish);
-        flags(s,k,0); CHECK(s.mode==RWChinese);
+        flags(s,k,0); CHECK(s.mode==RWAuto);
         flags(s,k,shift); flags(s,55,0); press(s,h,@"A",0,shift); flags(s,k,0);
-        CHECK(s.mode==RWChinese); [s cancel];
+        CHECK(s.mode==RWAuto); [s cancel];
     }
     puts("PASS: interleaved Command releases around duplicate left and right Shift events.");
-    [s setMode:RWChinese];
-    flags(s,56,shift); [s leave]; flags(s,56,0); CHECK(s.mode==RWChinese);
+    [s setMode:RWAuto];
+    flags(s,56,shift); [s leave]; flags(s,56,0); CHECK(s.mode==RWAuto);
     flags(s,56,shift); flags(s,55,command|shift); flags(s,55,shift); flags(s,56,0);
-    CHECK(s.mode==RWChinese);
+    CHECK(s.mode==RWAuto);
     flags(s,56,shift|2); flags(s,60,shift|6); flags(s,56,shift|4); flags(s,60,0);
-    CHECK(s.mode==RWChinese);
+    CHECK(s.mode==RWAuto);
     flags(s,56,shift); press(s,h,@"A",0,shift); flags(s,56,0); [s cancel];
-    CHECK(s.mode==RWChinese);
-    // Two clients keep independent return modes, including after recreation.
+    CHECK(s.mode==RWAuto);
+    // A standalone chord takes effect only on final release, in either order.
+    NSEventModifierFlags ctrl=NSEventModifierFlagControl;
+    for (NSUInteger i=0;i<8;i++) {
+        RWMode original=(i&1) ? RWEnglish : RWAuto;
+        [s setMode:original];
+        unsigned short c=(i&2) ? 62 : 59, k=(i&4) ? 60 : 56;
+        flags(s,c,ctrl); flags(s,k,ctrl|shift); flags(s,k,ctrl|shift);
+        if (i&1) flags(s,k,ctrl); else flags(s,c,shift);
+        CHECK(s.mode==original);
+        flags(s,(i&1) ? c : k,0); CHECK(s.mode==RWEnglishDirect);
+        [s leave]; s=openSession(); CHECK(s.mode==RWEnglishDirect);
+        flags(s,k,shift); flags(s,k,0); CHECK(s.mode==RWEnglishDirect);
+        CHECK(!press(s,h,@"a",0,0) && !press(s,h,@" ",49,0) && !s.choices.count);
+        flags(s,k,shift); flags(s,c,ctrl|shift);
+        if (i&1) flags(s,c,shift); else flags(s,k,ctrl);
+        flags(s,(i&1) ? k : c,0); CHECK(s.mode==original);
+    }
+    [s setMode:RWAuto];
+    flags(s,56,shift); flags(s,59,ctrl|shift);
+    CHECK(!press(s,h,@"C",8,ctrl|shift)); flags(s,59,shift); flags(s,56,0);
+    CHECK(s.mode==RWAuto);
+    flags(s,59,ctrl); flags(s,56,ctrl|shift); [s leave]; flags(s,56,ctrl); flags(s,59,0);
+    CHECK(s.mode==RWAuto);
+    puts("PASS: Ctrl+Shift direct round trips, both release orders, left/right, legacy mode, focus loss and shortcut passthrough.");
+    // Two clients keep independent modes, including after recreation.
     flags(s,56,shift); flags(s,56,0); CHECK(s.mode==RWEnglish); [s leave];
     h.bundleIdentifier=@"test.second"; s=openSession(); CHECK(s.mode==RWAuto);
     flags(s,60,shift); flags(s,60,0); CHECK(s.mode==RWEnglish); [s leave];
     h.bundleIdentifier=@"test.editor"; s=openSession();
-    flags(s,56,shift); flags(s,56,0); CHECK(s.mode==RWChinese); [s leave];
+    flags(s,56,shift); flags(s,56,0); CHECK(s.mode==RWAuto); [s leave];
     h.bundleIdentifier=@"test.second"; s=openSession();
     flags(s,60,shift); flags(s,60,0); CHECK(s.mode==RWAuto);
     for (NSUInteger i=0;i<500;i++) {
-        RWMode start=i%2 ? RWChinese : RWAuto;
+        RWMode start=RWAuto;
         [s setMode:start];
         unsigned short key=i%3 ? 56 : 60;
         flags(s,key,shift);
@@ -639,7 +668,7 @@ static int shiftTests(void) {
         flags(s,key,shift); flags(s,key,0); CHECK(s.mode==start);
     }
     [d setInteger:4 forKey:@"languageShortcutV2"];
-    flags(s,56,shift); flags(s,56,0); CHECK(s.mode==RWChinese);
+    flags(s,56,shift); flags(s,56,0); CHECK(s.mode==RWAuto);
     [s leave]; [d removePersistentDomainForName:suite];
     puts("PASS: 1000 Shift transitions, app isolation, focus loss, chords, typing and disabled shortcut.");
     puts("PASS: Shift duplicates, missed releases and session recreation.");
@@ -651,6 +680,9 @@ static int preferencesTests(NSString *dir) {
     NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
     CHECK(RWBindingMatches(RWBinding(d,NO),RWModifierTap,NSEventModifierFlagShift));
     CHECK(RWBindingMatches(RWBinding(d,YES),47,NSEventModifierFlagControl|NSEventModifierFlagOption));
+    [d setObject:@{@"key":@(RWModifierTap),@"flags":@(RWDirectTap),@"name":@""} forKey:@"languageShortcutV2"];
+    CHECK(RWBindingMatches(RWBinding(d,NO),RWModifierTap,NSEventModifierFlagShift));
+    [d removeObjectForKey:@"languageShortcutV2"];
     [d setInteger:1 forKey:@"languageShortcut"];
     CHECK(RWBindingMatches(RWBinding(d,NO),49,NSEventModifierFlagControl|NSEventModifierFlagShift));
     NSEventModifierFlags commandShift=NSEventModifierFlagCommand|NSEventModifierFlagShift;
@@ -662,7 +694,7 @@ static int preferencesTests(NSString *dir) {
     [d setObject:@{@"key":@(RWModifierTap),@"flags":@(NSEventModifierFlagOption),@"name":@""} forKey:@"punctuationShortcut"];
     RWTestHost *h=[RWTestHost new];
     RWSession *s=[[RWSession alloc] initWithClient:(id)h learning:nil panel:nil defaults:d];
-    [s setMode:RWChinese];
+    [s setMode:RWAuto];
     CHECK([s handle:record] && s.mode==RWEnglish);
     flags(s,56,NSEventModifierFlagShift); flags(s,56,0); CHECK(s.mode==RWEnglish);
     flags(s,58,NSEventModifierFlagOption); flags(s,58,0); CHECK([d integerForKey:@"punctuationMode"]==1);
@@ -672,7 +704,7 @@ static int preferencesTests(NSString *dir) {
     flags(s,55,NSEventModifierFlagCommand); flags(s,55,NSEventModifierFlagCommand);
     flags(s,56,commandShift); flags(s,56,commandShift);
     flags(s,56,NSEventModifierFlagCommand); flags(s,56,NSEventModifierFlagCommand);
-    flags(s,55,0); CHECK(s.mode==RWChinese);
+    flags(s,55,0); CHECK(s.mode==RWAuto);
     [s leave]; [d removePersistentDomainForName:suite];
 
     NSURL *folder=[NSURL fileURLWithPath:dir isDirectory:YES];
@@ -844,7 +876,7 @@ int RWEnglishBenchmark(NSString *dataDir) {
         RWLearning *learning=[phase isEqual:@"dictionary"] ? nil : [[RWLearning alloc] initWithPath:db];
         CHECK(learning || [phase isEqual:@"dictionary"]);
         RWSession *s=[[RWSession alloc] initWithClient:(id)h learning:learning panel:nil defaults:d];
-        [s setMode:RWChinese]; flags(s,56,NSEventModifierFlagShift); flags(s,56,0); CHECK(s.mode==RWEnglish);
+        [s setMode:RWAuto]; flags(s,56,NSEventModifierFlagShift); flags(s,56,0); CHECK(s.mode==RWEnglish);
         // Warm both the prefix and phonetic paths before measuring interactive steady state.
         type(s,h,@"kerrage"); [s cancel];
         for (NSArray *group in groups) {
@@ -874,7 +906,7 @@ int RWEnglishBenchmark(NSString *dataDir) {
                     for (NSUInteger i=0;i<3;i++) {
                         type(s,h,parts[0]);
                         if (!choose(s,h,parts[1])) { [s cancel]; break; }
-                        CHECK([h.document hasSuffix:parts[1]]); [s leave];
+                        CHECK([h.document hasSuffix:[parts[1] stringByAppendingString:@" "]]); [s leave];
                     }
                 }
             }
@@ -1238,14 +1270,28 @@ int RWNativeTest(RWLearning *learning) {
     puts("PASS: native NSTextView selection deletion demotes the committed word.");
     [session cancel]; [editor setString:@""]; [editor setSelectedRange:NSMakeRange(0,0)];
     [defaults setInteger:5 forKey:@"languageShortcutV2"];
-    [session setMode:RWChinese];
+    [session setMode:RWAuto];
     for (NSString *c in @[@"n",@"i",@"h",@"a",@"o"]) CHECK(sendKey(c,0));
     flags(session,56,NSEventModifierFlagShift); [session commitComposition]; flags(session,56,0);
     CHECK([editor.string isEqual:@"你好"] && !editor.hasMarkedText && session.mode==RWEnglish);
     for (NSString *c in @[@"a",@"p",@"p"]) CHECK(sendKey(c,0));
     flags(session,60,NSEventModifierFlagShift); flags(session,60,0);
-    CHECK([editor.string isEqual:@"你好app"] && !editor.hasMarkedText && session.mode==RWChinese);
+    CHECK([editor.string isEqual:@"你好app"] && !editor.hasMarkedText && session.mode==RWAuto);
     puts("PASS: native marked text commits once across Shift transitions and a host commit.");
+    [editor setString:@""]; [editor setSelectedRange:NSMakeRange(0,0)];
+    for (NSString *c in @[@"h",@"e",@"l",@"l",@"o"]) CHECK(sendKey(c,0));
+    CHECK(sendKey(@" ",49) && [editor.string isEqual:@"hello"]);
+    flags(session,56,NSEventModifierFlagShift); flags(session,56,0);
+    for (NSString *c in @[@"a",@"p",@"p",@"l",@"e"]) CHECK(sendKey(c,0));
+    CHECK(sendKey(@" ",49) && [editor.string isEqual:@"helloapple "] && !editor.hasMarkedText);
+    CHECK(sendKey(@",",43) && [editor.string isEqual:@"helloapple,"]);
+    flags(session,59,NSEventModifierFlagControl); flags(session,60,RWDirectTap);
+    flags(session,59,NSEventModifierFlagShift); flags(session,60,0);
+    CHECK(session.mode==RWEnglishDirect && !sendKey(@"a",0) && !editor.hasMarkedText);
+    flags(session,56,NSEventModifierFlagShift); flags(session,62,RWDirectTap);
+    flags(session,56,NSEventModifierFlagControl); flags(session,62,0);
+    CHECK(session.mode==RWEnglish);
+    puts("PASS: native auto vs smart English spacing, punctuation, direct mode and Ctrl+Shift return.");
     [session cancel]; [session leave];
     [defaults removePersistentDomainForName:suite];
     NSArray *sample=@[@"把",@"瘪",@"焱",@"劓",@"瘩",@"混",@"候选词",@"Apple",@"第九"];
@@ -1482,7 +1528,7 @@ int RWPG200Tests(NSString *dataDir) {
     RWJev *jev=[[RWJev alloc] initWithConfiguration:config typeSafeStore:store];
     RWLearning *habits=[[RWLearning alloc] initWithPath:[dir stringByAppendingPathComponent:@"preferences.sqlite3"]];
     RWSession *s=[[RWSession alloc] initWithClient:(id)h learning:habits panel:nil defaults:d jev:jev];
-    [s setTraditional:NO]; [s setMode:RWChinese];
+    [s setTraditional:NO]; [s setMode:RWAuto];
     NSString *prefix=@"课程同时涉及物理与化学";
     void (^compose)(NSString *,NSString *)=^(NSString *context,NSString *code){
         [s cancel]; [h.document setString:context]; h.selectedRange=NSMakeRange(context.length,0); type(s,h,code);

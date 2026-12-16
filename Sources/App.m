@@ -60,7 +60,6 @@ static BOOL prepareInput(void) {
     return _session ?: [self sessionForClient:client ?: self.client];
 }
 - (void)chooseAuto:(id)sender { [[self commandSession:sender] setMode:RWAuto]; }
-- (void)chooseChinese:(id)sender { [[self commandSession:sender] setMode:RWChinese]; }
 - (void)chooseDirectEnglish:(id)sender { [[self commandSession:sender] setMode:RWEnglishDirect]; }
 - (void)chooseEnglish:(id)sender { [[self commandSession:sender] setMode:RWEnglish]; }
 - (void)chooseScript:(id)sender {
@@ -239,10 +238,10 @@ static void configureJev(RWJevProvider provider, NSString *issue, void (^finishe
     if (!_commandMenu) {
         _commandMenu=[[NSMenu alloc] initWithTitle:[NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleName"]];
         _commandMenu.autoenablesItems=NO;
-        NSArray *titles=@[@"设置…",@"",@"中英自动",@"中文",@"智能英文",@"英文直通",@"繁體輸出",@"暂停学习和模型建议",@"本地模型…",@"云端 Jev · TypeSafe 直连…",@"关闭云端建议"];
-        SEL actions[]={@selector(showPreferences:),NULL,@selector(chooseAuto:),@selector(chooseChinese:),@selector(chooseEnglish:),@selector(chooseDirectEnglish:),@selector(chooseScript:),@selector(choosePrivate:),@selector(selectModel:),@selector(selectTypeSafe:),@selector(disableJev:)};
+        NSArray *titles=@[@"设置…",@"",@"中英自动",@"智能英文",@"英文直通",@"繁體輸出",@"暂停学习和模型建议",@"本地模型…",@"云端 Jev · TypeSafe 直连…",@"关闭云端建议"];
+        SEL actions[]={@selector(showPreferences:),NULL,@selector(chooseAuto:),@selector(chooseEnglish:),@selector(chooseDirectEnglish:),@selector(chooseScript:),@selector(choosePrivate:),@selector(selectModel:),@selector(selectTypeSafe:),@selector(disableJev:)};
         for (NSUInteger i=0;i<titles.count;i++) {
-            if (i==1 || i==6 || i==8) [_commandMenu addItem:NSMenuItem.separatorItem];
+            if (i==1 || i==5 || i==7) [_commandMenu addItem:NSMenuItem.separatorItem];
             NSMenuItem *item=[_commandMenu addItemWithTitle:titles[i] action:actions[i] keyEquivalent:@""];
             item.target=actions[i] ? self : nil;
             item.enabled=actions[i]!=NULL;
@@ -256,7 +255,6 @@ static void configureJev(RWJevProvider provider, NSString *issue, void (^finishe
         SEL action=item.action;
         if (!action) { item.title=RWModelStatus(d); continue; }
         BOOL checked=(action==@selector(chooseAuto:) && mode==RWAuto) ||
-            (action==@selector(chooseChinese:) && mode==RWChinese) ||
             (action==@selector(chooseEnglish:) && mode==RWEnglish) ||
             (action==@selector(chooseDirectEnglish:) && mode==RWEnglishDirect) ||
             (action==@selector(chooseScript:) && [d boolForKey:@"traditional"]) ||

@@ -14,7 +14,10 @@ typedef NS_ENUM(NSUInteger, RWSelection) { RWAutomatic, RWDeliberate, RWRaw };
 
 RWMode RWModeForApplication(NSString *bundleID, NSUserDefaults *defaults) {
     NSNumber *saved=[defaults objectForKey:[@"mode." stringByAppendingString:bundleID ?: @"unknown"]];
-    if (saved) return (RWMode)saved.integerValue;
+    if (saved) {
+        NSInteger value=saved.integerValue;
+        return value==RWEnglish || value==RWEnglishDirect ? (RWMode)value : RWAuto;
+    }
     return [@[@"com.apple.Terminal",@"com.googlecode.iterm2"] containsObject:bundleID ?: @""] ? RWEnglishDirect : RWAuto;
 }
 
@@ -45,7 +48,7 @@ static BOOL englishText(RWCandidate *item) {
 @implementation RWSession {
     id<IMKTextInput> _client;
     RWEngine *_engine, *_probeEngine;
-    BOOL _reloadEngine, _dictionaryOnly, _lastKeyWasDigit;
+    BOOL _reloadEngine, _dictionaryOnly, _lastKeyWasDigit, _smartSpace;
     NSRect _lastCaret;
     RWModifierTracker *_modifierTracker;
     NSUInteger _lettersAfterCaret;
@@ -123,7 +126,7 @@ static BOOL englishText(RWCandidate *item) {
     [self reloadIfNeeded];
 }
 - (void)forgetContext {
-    _lastKeyWasDigit=NO;
+    _lastKeyWasDigit=NO; _smartSpace=NO;
     [self verifyRetainedWords]; [_newlySavedWords removeAllObjects]; _englishBoost=NO;
     _pendingDeletion=nil; [_history removeAllObjects];
     _recent=nil; _replacement=nil; _englishBoost=NO; _afterEnglish=NO; _cue=nil; _localContext=nil; _context=@""; _nextLocation=NSNotFound;
@@ -136,7 +139,8 @@ static BOOL englishText(RWCandidate *item) {
 - (void)commitComposition { [_jev clearCache]; [self confirmDeletion]; [self finish]; [self forgetContext]; _lastCaret=NSZeroRect; [_panel hide]; }
 - (void)setMode:(RWMode)value {
     // IMK may recreate the controller between the two halves of a round trip.
-    if (_mode==RWAuto || _mode==RWChinese) [_defaults setInteger:_mode forKey:_returnModeKey];
+    if (value!=RWEnglish && value!=RWEnglishDirect) value=RWAuto;
+    if (value==RWEnglishDirect && _mode!=RWEnglishDirect) [_defaults setInteger:_mode forKey:_returnModeKey];
     [self finish]; [self forgetContext]; _mode=value;
     [_defaults setInteger:value forKey:_appKey];
 }
@@ -257,7 +261,7 @@ static BOOL englishText(RWCandidate *item) {
                     status,_promoted ? @" · 语境首选" : (_choices.firstObject.habitual ? @" · 常选首选" : @""),_traditional?@"繁":@"简",_typed,
                     (unsigned long)(page/pageSize+1),(unsigned long)((_choices.count+pageSize-1)/pageSize)];
     if (self.suggestedWord && _modelIndex==1) info=[info stringByAppendingFormat:@"    %@  %@",page==0 ? @"2 / Tab" : @"Tab",self.suggestedWord];
-    if (_mode==RWEnglish) info=[NSString stringWithFormat:@"离线英文%@  %lu/%lu    %@",_choices.firstObject.habitual ? @" · 常选首选" : @"",(unsigned long)(page/pageSize+1),
+    if (_mode==RWEnglish) info=[NSString stringWithFormat:@"智能英文%@  %lu/%lu    %@",_choices.firstObject.habitual ? @" · 常选首选" : @"",(unsigned long)(page/pageSize+1),
         (unsigned long)((_choices.count+pageSize-1)/pageSize),RWEnglishDefinition(_choices[_focus].text)];
     if (_generationStatus.length) info=[info stringByAppendingFormat:@"    %@",_generationStatus];
     [self updateCaret];
@@ -625,7 +629,12 @@ static BOOL englishText(RWCandidate *item) {
     NSString *code=_typed;
     BOOL assembled=_partial;
     BOOL generated=!_translation && [_generatedChoice.text isEqual:word];
-    NSString *output=word;
+    // Append only on candidate confirmation. Raw commits (e.g. focus loss)
+    // and the learning/repair identity of the word never include a separator.
+    unichar last=[word characterAtIndex:word.length-1];
+    BOOL addSpace=_mode==RWEnglish && english && selection!=RWRaw &&
+        ((last>='a' && last<='z') || (last>='A' && last<='Z'));
+    NSString *output=addSpace ? [word stringByAppendingString:@" "] : word;
     RWRepair *repair=_replacement;
     BOOL verifiedRepair=repair && [repair readyAt:NSMakeRange(start,0)];
     [_client insertText:output replacementRange:activeRange()];
@@ -639,6 +648,7 @@ static BOOL englishText(RWCandidate *item) {
     [self reset];
     NSRange after=[_client selectedRange];
     _nextLocation=after.location;
+    _smartSpace=addSpace && start!=NSNotFound && NSEqualRanges(after,NSMakeRange(start+output.length,0));
     _englishBoost=NO; _afterEnglish=english;
     _recent=nil;
     if (!_privateMode) {
@@ -785,7 +795,10 @@ static BOOL englishText(RWCandidate *item) {
     if (length<0 || length==NSNotFound) {
         // Some clients report ranges but no document length. Retain the
         // existing verified delete-and-retype path for these clients.
-        if (key!=51 || option || ![_recent expectBackspaceAt:caret remainingText:[self readRange:_recent.remainingRange]]) _recent=nil;
+        NSUInteger end=NSMaxRange(_recent.remainingRange);
+        BOOL deletingSpace=_mode==RWEnglish && _recent && NSEqualRanges(caret,NSMakeRange(end+1,0)) &&
+            [[self readRange:NSMakeRange(end,1)] isEqual:@" "];
+        if (key!=51 || option || (!deletingSpace && ![_recent expectBackspaceAt:caret remainingText:[self readRange:_recent.remainingRange]])) _recent=nil;
         [_history removeAllObjects];
         if (_recent) [_history addObject:_recent];
         _context=@""; _localContext=nil; _cue=nil; _nextLocation=NSNotFound; _englishBoost=NO; _afterEnglish=NO;
@@ -823,7 +836,15 @@ static BOOL englishText(RWCandidate *item) {
         if (![[self readRange:word.remainingRange] isEqual:word.remainingText]) { [self forgetContext]; return; }
         covered+=overlap.length;
     }
-    if (caret.length && covered!=target.length) { [self forgetContext]; return; }
+    // A selection may include the separator inserted with a smart English word.
+    // Only attribute the exact verified word plus its one trailing space.
+    if (caret.length && covered!=target.length) {
+        NSRange word=_recent.remainingRange;
+        if (_mode!=RWEnglish || !word.length || target.location!=word.location ||
+            target.length!=word.length+1 || ![[self readRange:NSMakeRange(NSMaxRange(word),1)] isEqual:@" "]) {
+            [self forgetContext]; return;
+        }
+    }
     RWPendingDeletion *edit=[RWPendingDeletion new];
     edit.range=target; edit.lengthBefore=(NSUInteger)length;
     NSUInteger left=MIN(4,target.location), right=MIN(4,(NSUInteger)length-NSMaxRange(target));
@@ -858,21 +879,27 @@ static BOOL englishText(RWCandidate *item) {
     if (flagsChanged && !tap) return NO;
     NSInteger shortcutKey=flagsChanged ? RWModifierTap : (NSInteger)event.keyCode;
     NSEventModifierFlags shortcutMods=flagsChanged ? tap : event.modifierFlags;
+    if (tap==RWDirectTap) {
+        RWMode previous=[_defaults integerForKey:_returnModeKey]==RWEnglish ? RWEnglish : RWAuto;
+        [self setMode:_mode==RWEnglishDirect ? previous : RWEnglishDirect];
+        return NO;
+    }
+    if (_mode==RWEnglishDirect) return NO;
     BOOL language=RWBindingMatches(RWBinding(_defaults,NO),shortcutKey,shortcutMods);
     BOOL punctuationKey=RWBindingMatches(RWBinding(_defaults,YES),shortcutKey,shortcutMods);
     if (language || punctuationKey) {
         if (!flagsChanged && event.isARepeat) return YES;
         if (language) {
-            RWMode previous=[_defaults integerForKey:_returnModeKey]==RWChinese ? RWChinese : RWAuto;
-            [self setMode:_mode==RWEnglish ? previous : RWEnglish];
+            [self setMode:_mode==RWEnglish ? RWAuto : RWEnglish];
         } else {
             NSInteger punctuation=[_defaults integerForKey:@"punctuationMode"];
-            BOOL usesChinese=punctuation==1 || (punctuation!=2 && _mode!=RWEnglishDirect && _mode!=RWEnglish && (!_afterEnglish || _mode==RWChinese));
+            BOOL usesChinese=punctuation==1 || (punctuation!=2 && _mode==RWAuto && !_afterEnglish);
             [_defaults setInteger:usesChinese ? 2 : 1 forKey:@"punctuationMode"];
         }
         return !flagsChanged;
     }
     if (flagsChanged) return NO;
+    BOOL followsSpace=_smartSpace; _smartSpace=NO;
     BOOL afterDigit=_lastKeyWasDigit; _lastKeyWasDigit=NO;
     NSString *chars=event.characters ?: @"";
     NSEventModifierFlags mods=event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
@@ -906,12 +933,22 @@ static BOOL englishText(RWCandidate *item) {
             return YES;
         }
     }
+    // Only replace the just-inserted separator on the very next keystroke.
+    // A manual space, a moved caret or an unverifiable host must be left alone.
+    if (followsSpace && chars.length==1 && [@",.!?;:" containsString:chars] &&
+        [_defaults integerForKey:@"punctuationMode"]!=1 &&
+        NSEqualRanges([_client selectedRange],NSMakeRange(_nextLocation,0))) {
+        NSRange space=NSMakeRange(_nextLocation-1,1);
+        if ([[self readRange:space] isEqual:@" "]) {
+            [_client insertText:chars replacementRange:space];
+            [self forgetContext]; return YES;
+        }
+    }
     if (_mode==RWEnglish && !_typed.length && key==49 && !commandMods) {
         // Let the host insert an intentional separator. Retain history for a verified backspace.
         _recent=nil; _context=@""; _nextLocation=NSNotFound;
         return NO;
     }
-    if (_mode==RWEnglishDirect && [_defaults integerForKey:@"punctuationMode"]!=1) return NO;
     if (_typed.length) {
         NSUInteger caret=_typed.length-_lettersAfterCaret;
         if (!_partial && !commandMods && (key==123 || key==124 || key==115 || key==119)) {
@@ -960,7 +997,7 @@ static BOOL englishText(RWCandidate *item) {
     }
     unichar c=chars.length==1 ? [chars characterAtIndex:0] : 0;
     BOOL letter=(c>='a' && c<='z') || (c>='A' && c<='Z');
-    if (_mode!=RWEnglishDirect && (letter || (c==39 && _typed.length))) {
+    if (letter || (c==39 && _typed.length)) {
         if (_lettersAfterCaret) {
             if (_typed.length<96) [self replaceLetters:NSMakeRange(_typed.length-_lettersAfterCaret,0) with:chars];
             return YES;
@@ -981,7 +1018,7 @@ static BOOL englishText(RWCandidate *item) {
         punct=@{@"[":@"【",@"]":@"】",@"(":@"（",@")":@"）",@"<":@"《",@">":@"》",@"\\":@"、",@",":@"，",@".":@"。",@"!":@"！",@"?":@"？",@":":@"：",@";":@"；"};
     });
     NSInteger punctuation=[_defaults integerForKey:@"punctuationMode"];
-    if ((punctuation==1 || (punctuation==0 && _mode!=RWEnglish && _mode!=RWEnglishDirect && (!_afterEnglish || _mode==RWChinese))) && punct[chars]) {
+    if ((punctuation==1 || (punctuation==0 && _mode==RWAuto && !_afterEnglish)) && punct[chars]) {
         NSRange before=[_client selectedRange];
         if (!punctuation && before.location>0) {
             // Some clients expose key events but no surrounding text.

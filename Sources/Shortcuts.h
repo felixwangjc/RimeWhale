@@ -2,6 +2,7 @@
 
 // Negative key codes distinguish a disabled binding from a modifier-only tap.
 enum { RWDisabledKey = -1, RWModifierTap = -2 };
+static const NSEventModifierFlags RWDirectTap = NSEventModifierFlagControl | NSEventModifierFlagShift;
 NSDictionary *RWBinding(NSUserDefaults *defaults, BOOL punctuation);
 NSDictionary *RWRecordedKey(NSEvent *event);
 BOOL RWBindingMatches(NSDictionary *binding, NSInteger key, NSEventModifierFlags modifiers);

@@ -16,7 +16,11 @@ static NSDictionary *bindingFor(NSInteger key, NSEventModifierFlags flags, NSStr
 NSDictionary *RWBinding(NSUserDefaults *defaults, BOOL punctuation) {
     id saved=[defaults objectForKey:preference(punctuation)];
     if ([saved isKindOfClass:NSDictionary.class] && [saved[@"key"] isKindOfClass:NSNumber.class] &&
-        [saved[@"flags"] isKindOfClass:NSNumber.class] && [saved[@"name"] isKindOfClass:NSString.class]) return saved;
+        [saved[@"flags"] isKindOfClass:NSNumber.class] && [saved[@"name"] isKindOfClass:NSString.class]) {
+        if (!RWBindingMatches(saved,RWModifierTap,RWDirectTap)) return saved;
+        // A previous modifier-only assignment is now reserved for direct input.
+        return punctuation ? bindingFor(RWDisabledKey,0,@"") : bindingFor(RWModifierTap,NSEventModifierFlagShift,@"");
+    }
     // Previous releases stored the index in a fixed menu.
     if (!punctuation && !saved) {
         NSInteger legacy=[defaults integerForKey:@"languageShortcut"];
@@ -179,6 +183,7 @@ static NSString *bindingTitle(NSDictionary *binding) {
             NSEventModifierFlags tap=[button->_tracker consume:event];
             if (event.type==NSEventTypeFlagsChanged) {
                 if (!tap) return nil;
+                if (tap==RWDirectTap) { button.title=@"已用于英文直通，请重按"; return nil; }
                 button.binding=bindingFor(RWModifierTap,tap,@"");
             } else if (event.keyCode!=53 || (event.modifierFlags & mask)) {
                 NSDictionary *entry=RWRecordedKey(event);

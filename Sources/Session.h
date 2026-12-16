@@ -2,7 +2,8 @@
 #import "Engine.h"
 #import "Learning.h"
 #import "Panel.h"
-typedef NS_ENUM(NSInteger, RWMode) { RWAuto, RWChinese, RWEnglishDirect, RWEnglish };
+// Persisted per application. Value 1 belonged to the former Chinese-only mode.
+typedef NS_ENUM(NSInteger, RWMode) { RWAuto = 0, RWEnglish = 3, RWEnglishDirect = 2 };
 RWMode RWModeForApplication(NSString *bundleID, NSUserDefaults *defaults);
 @class RWJev, RWPG200Result;
 @interface RWSession : NSObject
