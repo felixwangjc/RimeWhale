@@ -4,6 +4,8 @@ enum { RWEnglishLearningScope = 2 }; // 0 and 1 are the persisted Chinese script
 
 extern NSString * const RWContinuationCode;
 @interface RWLearning : NSObject
+- (BOOL)recordPair:(NSString *)word after:(NSString *)cue script:(NSInteger)script undo:(BOOL)undo;
+- (NSDictionary<NSString *,NSNumber *> *)habitScores:(NSString *)cue script:(NSInteger)script;
 - (NSDictionary<NSString *,NSNumber *> *)continuationScores:(NSString *)cue script:(NSInteger)script;
 - (instancetype)initWithPath:(NSString *)path;
 - (void)accept:(NSString *)word code:(NSString *)code script:(NSInteger)traditional
@@ -20,6 +22,8 @@ extern NSString * const RWContinuationCode;
 @property(readonly,copy) NSString *word, *code;
 @property(copy) NSString *cue;
 @property double deletionDebit;
+@property BOOL canStartPair;
+@property(weak) RWRepair *pairStart;
 @property(readonly,copy) NSString *remainingText;
 - (void)applyDeletion:(NSRange)range;
 - (instancetype)initWithWord:(NSString *)word code:(NSString *)code start:(NSUInteger)start;

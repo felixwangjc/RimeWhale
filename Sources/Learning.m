@@ -35,12 +35,14 @@ static NSString *cueKey(NSString *cue) {
 NSString * const RWContinuationCode=@"-next-";
 @implementation RWLearning {
     sqlite3 *_db;
+    NSUInteger _pairWrites;
 }
 - (instancetype)initWithPath:(NSString *)path {
     if (!(self=[super init])) return nil;
     if (sqlite3_open(path.fileSystemRepresentation,&_db)!=SQLITE_OK) return nil;
     sqlite3_busy_timeout(_db,100);
     const char *schema=
+        "CREATE TABLE IF NOT EXISTS daily_pair(script INTEGER,cue TEXT,token TEXT,word TEXT,weight REAL NOT NULL,updated REAL NOT NULL,PRIMARY KEY(script,cue,token)) WITHOUT ROWID;"
         "CREATE TABLE IF NOT EXISTS retained_word(script INTEGER,code TEXT,word TEXT,PRIMARY KEY(script,code,word));"
         "CREATE TABLE IF NOT EXISTS preference (script INTEGER, code TEXT, word TEXT, score REAL NOT NULL, repairs INTEGER NOT NULL, updated REAL NOT NULL, PRIMARY KEY(script,code,word));"
         "CREATE TABLE IF NOT EXISTS choice_evidence (script INTEGER, code TEXT, cue TEXT, word TEXT, score REAL NOT NULL, repairs INTEGER NOT NULL, updated REAL NOT NULL, PRIMARY KEY(script,code,cue,word));"
@@ -48,6 +50,61 @@ NSString * const RWContinuationCode=@"-next-";
         "CREATE INDEX IF NOT EXISTS english_choice_word ON choice_evidence(word,code) WHERE script=2 AND cue=''";
     if (sqlite3_exec(_db,schema,NULL,NULL,NULL)!=SQLITE_OK) return nil;
     return self;
+}
+// Passive observations must not reinforce the default spelling in choice_evidence.
+// Only repeated pairs expose their second word. The first word stays hashed.
+static BOOL pairWord(NSString *word, NSInteger script) {
+    if (script==RWEnglishLearningScope)
+        return word.length<=12 && englishWordPair(word,word) && RWEnglishWord(word) && shortWord(word);
+    if (!word.length || word.length>6) return NO;
+    for (NSUInteger i=0;i<word.length;i++) {
+        unichar c=[word characterAtIndex:i];
+        if (c<0x4e00 || c>0x9fff) return NO;
+    }
+    return YES;
+}
+- (BOOL)recordPair:(NSString *)word after:(NSString *)cue script:(NSInteger)script undo:(BOOL)undo {
+    if (!pairWord(word,script) || !pairWord(cue,script)) return NO;
+    if (script==RWEnglishLearningScope) { word=word.lowercaseString; cue=cue.lowercaseString; }
+    if ([word isEqual:cue]) return NO;
+    const char *sql=undo ?
+        "UPDATE daily_pair SET weight=max(0,weight/(1+max(0,?4-updated)/2592000)-1),updated=?4 "
+        "WHERE script=?1 AND cue=?2 AND token=?3" :
+        "INSERT INTO daily_pair(script,cue,token,word,weight,updated) VALUES(?1,?2,?3,NULL,1,?4) "
+        "ON CONFLICT(script,cue,token) DO UPDATE SET "
+        "word=CASE WHEN weight/(1+max(0,?4-updated)/2592000)>=0.5 THEN ?5 END,"
+        "weight=min(6,weight/(1+max(0,?4-updated)/2592000)+1),updated=?4";
+    sqlite3_stmt *stmt=NULL;
+    if (sqlite3_prepare_v2(_db,sql,-1,&stmt,NULL)!=SQLITE_OK) return NO;
+    sqlite3_bind_int(stmt,1,script); bindString(stmt,2,cueKey(cue)); bindString(stmt,3,cueKey(word));
+    sqlite3_bind_double(stmt,4,NSDate.date.timeIntervalSince1970);
+    if (!undo) bindString(stmt,5,word);
+    BOOL ok=sqlite3_step(stmt)==SQLITE_DONE;
+    sqlite3_finalize(stmt);
+    // Bound the passive history independently from explicitly learned words.
+    if (ok && !undo && (_pairWrites++ % 256)==0) {
+        sqlite3_exec(_db,"DELETE FROM daily_pair WHERE updated<strftime('%s','now')-7776000 OR weight<=0;"
+                         "DELETE FROM daily_pair WHERE (script,cue,token) IN "
+                         "(SELECT script,cue,token FROM daily_pair ORDER BY updated DESC LIMIT -1 OFFSET 8192);",NULL,NULL,NULL);
+    }
+    return ok;
+}
+- (NSDictionary<NSString *,NSNumber *> *)habitScores:(NSString *)cue script:(NSInteger)script {
+    if (!pairWord(cue,script)) return @{};
+    if (script==RWEnglishLearningScope) cue=cue.lowercaseString;
+    const char *sql="SELECT word,weight/(1+max(0,?3-updated)/2592000) AS score FROM daily_pair "
+        "WHERE script=?1 AND cue=?2 AND word IS NOT NULL AND updated>=?3-7776000 AND score>=1.5 ORDER BY score DESC,updated DESC LIMIT 12";
+    sqlite3_stmt *stmt=NULL;
+    if (sqlite3_prepare_v2(_db,sql,-1,&stmt,NULL)!=SQLITE_OK) return @{};
+    sqlite3_bind_int(stmt,1,script); bindString(stmt,2,cueKey(cue));
+    sqlite3_bind_double(stmt,3,NSDate.date.timeIntervalSince1970);
+    NSMutableDictionary *result=[NSMutableDictionary dictionary];
+    while (sqlite3_step(stmt)==SQLITE_ROW) {
+        NSString *word=@((const char *)sqlite3_column_text(stmt,0));
+        if (pairWord(word,script)) result[word]=@(sqlite3_column_double(stmt,1));
+    }
+    sqlite3_finalize(stmt);
+    return result;
 }
 - (NSDictionary<NSString *,NSNumber *> *)continuationScores:(NSString *)cue script:(NSInteger)script {
     NSString *key=cueKey(cue);

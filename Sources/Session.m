@@ -83,6 +83,7 @@ static BOOL englishText(RWCandidate *item) {
     NSString *_typed, *_context, *_cue, *_appKey;
     NSArray<NSString *> *_continuations;
     NSString *_continuationCue;
+    NSDictionary<NSString *,NSNumber *> *_habitScores;
     NSUInteger _focus, _nextLocation;
     NSInteger _modelIndex;
     NSUInteger _revision;
@@ -136,6 +137,7 @@ static BOOL englishText(RWCandidate *item) {
     [_panel hide];
 }
 - (void)reset {
+    _habitScores=nil;
     [self dismissContinuations];
     [self invalidateGeneration]; _automaticRoute=nil;
     [_engine clear]; [_pg200 cancel]; [_nova cancel]; [_model cancel]; [_jev cancel]; [_panel hide]; _typed=@""; _lettersAfterCaret=0; _choices=@[];
@@ -143,6 +145,7 @@ static BOOL englishText(RWCandidate *item) {
     [self reloadIfNeeded];
 }
 - (void)forgetContext {
+    _habitScores=nil;
     [self dismissContinuations];
     _lastKeyWasDigit=NO; _smartSpace=NO;
     [self verifyRetainedWords]; [_newlySavedWords removeAllObjects]; _englishBoost=NO;
@@ -370,6 +373,35 @@ static BOOL englishText(RWCandidate *item) {
     [self applyIndex:n baseline:base alternative:NO mayLead:NO];
     [self observeRoute:@"万象" first:base.firstObject.text];
 }
+// Only reorder candidates that the current spelling actually produced.
+// Do not override explicit corrections, complete English words or expansions.
+- (void)applyHabitScores {
+    if (!_habitScores.count || !_choices.count || _privateMode || _partial) return;
+    RWCandidate *first=_choices.firstObject;
+    BOOL english=_mode==RWEnglish;
+    if (first.habitual || (!english && !_chineseRanking)) return;
+    NSString *token=_typed.lowercaseString;
+    if (english && (token.length<2 || [first.text.lowercaseString isEqual:token] ||
+        [_defaults dictionaryForKey:@"englishExpansions"][token])) return;
+    NSUInteger leader=NSNotFound;
+    double best=0;
+    for (NSUInteger i=0;i<MIN(_choices.count,24);i++) {
+        RWCandidate *item=_choices[i];
+        NSString *key=english ? item.text.lowercaseString : item.text;
+        double score=_habitScores[key].doubleValue;
+        if (score<=best || item.disfavored || item.fuzzy) continue;
+        if (english ? ![key hasPrefix:token] : (item.english || (i && ![self canPromoteCandidateAtIndex:i]))) continue;
+        leader=i; best=score;
+    }
+    if (leader==NSNotFound) return;
+    RWCandidate *item=_choices[leader];
+    item.habitual=YES;
+    if (leader) {
+        NSMutableArray *ordered=_choices.mutableCopy;
+        [ordered removeObjectAtIndex:leader]; [ordered insertObject:item atIndex:0];
+        _choices=ordered;
+    }
+}
 - (void)refresh {
     [self invalidateGeneration];
     _localChoice=nil; _alternativeChoice=nil; _localLeads=NO; _alternativeLeads=NO; _hybrid=NO;
@@ -385,6 +417,7 @@ static BOOL englishText(RWCandidate *item) {
             [choices addObject:candidate];
         }
         _choices=(_learning && !_privateMode) ? [_learning rankEnglish:choices token:_typed expansion:expansions[_typed.lowercaseString]] : choices.copy;
+        [self applyHabitScores];
         [_client setMarkedText:_typed selectionRange:NSMakeRange(_typed.length-_lettersAfterCaret,0) replacementRange:activeRange()];
         [self display];
         return;
@@ -426,6 +459,7 @@ static BOOL englishText(RWCandidate *item) {
         }
         _choices=[front arrayByAddingObjectsFromArray:rest];
     }
+    [self applyHabitScores];
     NSString *mark=_partial ? _engine.preedit : _typed;
     [_client setMarkedText:mark selectionRange:NSMakeRange(mark.length-_lettersAfterCaret,0) replacementRange:activeRange()];
     NSString *generationModel=RWLocalLanguageModel(_defaults);
@@ -689,7 +723,14 @@ static BOOL englishText(RWCandidate *item) {
     if (!english && [word rangeOfString:@"[一-鿿]$" options:NSRegularExpressionSearch].location==NSNotFound) return;
     NSString *cue=english ? word.lowercaseString : word;
     NSInteger script=english ? RWEnglishLearningScope : _traditional;
-    NSDictionary *scores=[_learning continuationScores:cue script:script];
+    NSMutableDictionary *scores=[[_learning continuationScores:cue script:script] mutableCopy];
+    if (RWHabitsEnabled(_defaults)) {
+        NSDictionary *pairs=[_learning habitScores:cue script:script];
+        for (NSString *candidate in pairs) {
+            double explicitScore=[scores[candidate] doubleValue];
+            if (explicitScore>=0) scores[candidate]=@(explicitScore+0.4*[pairs[candidate] doubleValue]);
+        }
+    }
     NSArray *words=RWContinuations(_context,cue,_traditional,english,scores,RWCandidatesPerPage(_defaults));
     if (!words.count) return;
     _continuations=words; _continuationCue=cue;
@@ -703,6 +744,19 @@ static BOOL englishText(RWCandidate *item) {
         RWSession *s=weakSelf;
         if (s && s->_continuations==words) [s acceptContinuation:row];
     }];
+}
+// Track adjacent, independently confirmed words only. Host edits, literal
+// commits and machine-generated continuations cannot train themselves.
+- (void)learnPairEndingAt:(RWRepair *)entry previous:(RWRepair *)previous english:(BOOL)english {
+    if (!entry || !_learning || !RWHabitsEnabled(_defaults) || IsSecureEventInputEnabled() ||
+        english!=(_mode==RWEnglish)) return;
+    entry.canStartPair=YES;
+    if (!previous.canStartPair || ![previous.remainingText isEqual:previous.word]) return;
+    if (entry.remainingRange.location!=NSMaxRange(previous.remainingRange)+(english ? 1 : 0)) return;
+    NSString *pair=[NSString stringWithFormat:@"%@%@%@",previous.word,english ? @" " : @"",entry.word];
+    if (![[self readRange:NSUnionRange(previous.remainingRange,entry.remainingRange)] isEqual:pair]) return;
+    if ([_learning recordPair:entry.word after:previous.word script:english ? RWEnglishLearningScope : _traditional undo:NO])
+        entry.pairStart=previous;
 }
 - (void)commitText:(NSString *)word english:(BOOL)english selection:(RWSelection)selection {
     if (!word.length) { [self cancel]; return; }
@@ -750,6 +804,8 @@ static BOOL englishText(RWCandidate *item) {
                                code:[previous.code stringByAppendingString:code] start:previous.remainingRange.location];
                 _recent=[[RWRepair alloc] initWithWord:word code:code start:start];
                 _recent.cue=_cue;
+                if ((selection==RWAutomatic || selection==RWDeliberate) && !generated && !assembled)
+                    [self learnPairEndingAt:_recent previous:previous english:english];
                 if (_recent) {
                     // Inserting into an earlier position invalidates later offsets.
                     while (_history.count && NSMaxRange(_history.lastObject.remainingRange)>start) [_history removeLastObject];
@@ -815,6 +871,13 @@ static BOOL englishText(RWCandidate *item) {
         }
     }
     if (!contiguous) [self forgetContext];
+    _habitScores=nil;
+    RWRepair *last=_history.lastObject;
+    BOOL english=_mode==RWEnglish;
+    if (contiguous && _context.length && !_privateMode && !IsSecureEventInputEnabled() &&
+        RWHabitsEnabled(_defaults) && last.canStartPair && [last.remainingText isEqual:last.word] &&
+        NSMaxRange(last.remainingRange)+(english ? 1 : 0)==caret.location)
+        _habitScores=[_learning habitScores:last.word script:english ? RWEnglishLearningScope : _traditional];
     _localContext=nil;
     BOOL inProcess=_mode!=RWEnglish && ([_defaults boolForKey:RWAutoSelect] || (RWActiveJevProvider(_defaults)==RWJevOff ?
         ([_defaults boolForKey:@"appleModelEnabled"] || [_defaults boolForKey:@"pg200Enabled"] || ![_defaults stringForKey:@"ollamaModel"].length) : [_defaults boolForKey:@"jevWithPG200"]));
@@ -861,6 +924,20 @@ static BOOL englishText(RWCandidate *item) {
                 [entries removeObjectIdenticalTo:entry];
             } else [entry applyDeletion:target];
         }
+    }
+    // Clearing a whole multi-word field (e.g. a search box) is not
+    // reliable evidence that any particular choice was wrong.
+    if (target.location==0 && target.length==edit.lengthBefore && _history.count>1) {
+        [_history removeAllObjects];
+        _nextLocation=0;
+        return YES;
+    }
+    // Invalidate either side of a learned pair before shifting its offsets.
+    for (RWRepair *entry in _history) {
+        RWRepair *prior=entry.pairStart;
+        if (!prior || !NSIntersectionRange(NSUnionRange(prior.remainingRange,entry.remainingRange),target).length) continue;
+        [_learning recordPair:entry.word after:prior.word script:_mode==RWEnglish ? RWEnglishLearningScope : _traditional undo:YES];
+        entry.pairStart=nil;
     }
     NSUInteger count=0;
     for (RWRepair *word in [_history copy]) {

@@ -170,6 +170,69 @@ static int continuationTests(NSString *dir) {
     return 0;
 }
 
+static int habitTests(NSString *dir) {
+    NSString *suite=[@"test.rimewhale.pairs." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [d setBool:NO forKey:RWJevEnabled]; [d setBool:NO forKey:@"privateMode"];
+    [d setBool:YES forKey:@"continuations"]; [d setInteger:5 forKey:@"candidatesPerPage"];
+    CHECK(RWHabitsEnabled(d));
+    NSString *path=[dir stringByAppendingPathComponent:@"pairs.sqlite3"];
+    RWLearning *learn=[[RWLearning alloc] initWithPath:path];
+    RWTestHost *h=[RWTestHost new];
+    RWGlossPanel *p=[RWGlossPanel new];
+    RWSession *s=[[RWSession alloc] initWithClient:(id)h learning:learn panel:p defaults:d];
+    [s setTraditional:NO]; [s setMode:RWAuto];
+    for (int i=0;i<2;i++) {
+        [s leave]; type(s,h,@"zhoumo"); CHECK(press(s,h,@" ",49,0));
+        CHECK([h.document hasSuffix:@"周末"] && ![p.rows.firstObject isEqual:@"跑步"]);
+        type(s,h,@"paobu"); CHECK(press(s,h,@" ",49,0) && [h.document hasSuffix:@"周末跑步"]);
+        h.selectedRange=NSMakeRange(0,h.document.length);
+        CHECK(!press(s,h,@"",51,0)); [s leave]; CHECK(!h.document.length);
+        CHECK(([learn habitScores:@"周末" script:0][@"跑步"]!=nil)==(i==1));
+    }
+    [s leave];
+    learn=[[RWLearning alloc] initWithPath:path];
+    s=[[RWSession alloc] initWithClient:(id)h learning:learn panel:p defaults:d];
+    type(s,h,@"zhoumo"); CHECK(press(s,h,@" ",49,0) && [p.rows.firstObject isEqual:@"跑步"]);
+    type(s,h,@"paobu"); CHECK(s.choices.firstObject.habitual && [s.choices.firstObject.text isEqual:@"跑步"]);
+    [s cancel]; type(s,h,@"jintian"); CHECK(press(s,h,@" ",49,0) && [p.rows.firstObject isEqual:@"天气"]);
+    CHECK(press(s,h,@"",48,0) && press(s,h,@"",48,0) && press(s,h,@"",53,0));
+    CHECK([h.document hasSuffix:@"今天天气很好"] && ![learn habitScores:@"今天" script:0].count);
+    CHECK(![learn habitScores:@"周末" script:1].count);
+    [d setBool:NO forKey:@"predictHabits"];
+    [s leave]; type(s,h,@"zhoumo"); CHECK(press(s,h,@" ",49,0) && ![p.rows.firstObject isEqual:@"跑步"]);
+    type(s,h,@"paobu"); CHECK(!s.choices.firstObject.habitual); [s cancel];
+    [d setBool:YES forKey:@"predictHabits"];
+    for (int i=0;i<2;i++) {
+        [s leave]; type(s,h,@"jintian"); CHECK(press(s,h,@" ",49,0));
+        type(s,h,@"xuexi"); CHECK(press(s,h,@" ",49,0) && [h.document hasSuffix:@"今天学习"]);
+    }
+    CHECK([learn habitScores:@"今天" script:0][@"学习"]);
+    CHECK(!press(s,h,@"",51,0) && !press(s,h,@"",51,0)); [s leave];
+    CHECK(![learn habitScores:@"今天" script:0][@"学习"]);
+    [s setMode:RWEnglish];
+    for (int i=0;i<2;i++) {
+        [s leave]; type(s,h,@"hello"); CHECK(press(s,h,@" ",49,0));
+        type(s,h,@"apple"); CHECK(press(s,h,@" ",49,0) && [h.document hasSuffix:@"hello apple "]);
+    }
+    [s leave]; type(s,h,@"hello"); CHECK(press(s,h,@" ",49,0) && [p.rows.firstObject isEqual:@"apple"]);
+    CHECK(press(s,h,@"",48,0) && [h.document hasSuffix:@"hello apple "]);
+    [s setMode:RWAuto];
+    for (int i=0;i<2;i++) CHECK([learn recordPair:@"油箱" after:@"汽车" script:0 undo:NO]);
+    type(s,h,@"qiche"); CHECK(press(s,h,@" ",49,0)); type(s,h,@"youxiang");
+    CHECK([s.choices.firstObject.text isEqual:@"油箱"] && s.choices.firstObject.habitual);
+    [s cancel]; type(s,h,@"youxiang"); CHECK([s.choices.firstObject.text isEqual:@"邮箱"]); [s cancel];
+    for (int i=0;i<6;i++) {
+        [s leave]; [s setPrivate:i<2]; h.suppressRead=i==2 || i==3;
+        type(s,h,@"mingtian"); CHECK(press(s,h,@" ",49,0));
+        type(s,h,@"paobu"); if (i>=4) [s commitComposition]; else CHECK(press(s,h,@" ",49,0));
+    }
+    CHECK(![learn habitScores:@"明天" script:0].count);
+    [s leave]; [d removePersistentDomainForName:suite];
+    puts("PASS: repeated typed pairs, restart, Chinese homophones, English, verified deletion, privacy, toggle, host commits and script isolation.");
+    return 0;
+}
+
 static int sessionTests(NSString *dir) {
     NSString *db=[dir stringByAppendingPathComponent:@"test.sqlite3"];
     RWLearning *learning=[[RWLearning alloc] initWithPath:db];
@@ -438,15 +501,15 @@ static int deletionTests(NSString *dir) {
     h.selectedRange=NSMakeRange(0,2);
     NSEvent *back=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0 windowNumber:0 context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:51];
     CHECK(![s handle:back]); settle(); CHECK(fabs(score(@"zidong",@"自动",NO)-0.8)<0.001);
-    [s leave]; [h.document setString:@""]; h.selectedRange=NSMakeRange(0,0);
+    [s leave]; [h.document setString:@"前"]; h.selectedRange=NSMakeRange(1,0);
     type(s,h,@"qiche"); CHECK(press(s,h,@" ",49,0)); type(s,h,@"youxiang"); CHECK(choose(s,h,@"油箱"));
-    CHECK([h.document isEqual:@"汽车油箱"]); h.selectedRange=NSMakeRange(2,2); press(s,h,@"",51,0); settle();
+    CHECK([h.document isEqual:@"前汽车油箱"]); h.selectedRange=NSMakeRange(3,2); press(s,h,@"",51,0); settle();
     CHECK(fabs(score(@"youxiang",@"油箱",YES)+0.45)<0.001 && score(@"youxiang",@"油箱",NO)==0);
     type(s,h,@"youxiang"); CHECK(choose(s,h,@"邮箱"));
     CHECK(fabs(score(@"youxiang",@"油箱",YES)+3.2)<0.001 && fabs(score(@"youxiang",@"邮箱",YES)-4)<0.001);
-    h.selectedRange=NSMakeRange(0,h.document.length); press(s,h,@"",117,0); settle();
-    CHECK(!h.document.length && fabs(score(@"qiche",@"汽车",NO)+1.25)<0.001 && fabs(score(@"youxiang",@"邮箱",YES)-2.75)<0.001);
-    [s leave]; type(s,h,@"nihao"); CHECK(press(s,h,@" ",49,0));
+    h.selectedRange=NSMakeRange(1,h.document.length-1); press(s,h,@"",117,0); settle();
+    CHECK([h.document isEqual:@"前"] && fabs(score(@"qiche",@"汽车",NO)+1.25)<0.001 && fabs(score(@"youxiang",@"邮箱",YES)-2.75)<0.001);
+    [s leave]; [h.document setString:@""]; h.selectedRange=NSMakeRange(0,0); type(s,h,@"nihao"); CHECK(press(s,h,@" ",49,0));
     h.selectedRange=NSMakeRange(0,0); press(s,h,@"",117,0); press(s,h,@"",117,0); settle();
     CHECK(fabs(score(@"nihao",@"你好",NO)+1.25)<0.001);
     [s setPrivate:YES]; type(s,h,@"pingguo"); press(s,h,@" ",49,0); h.selectedRange=NSMakeRange(0,h.document.length); press(s,h,@"",51,0); settle();
@@ -898,6 +961,7 @@ int RWTests(NSString *dataDir) {
     if (!result) result=shiftTests();
     if (!result) result=glossTests();
     if (!result) result=continuationTests(dir);
+    if (!result) result=habitTests(dir);
     if (!result) result=sessionTests(dir);
     if (!result) result=adaptiveTests(dir);
     if (!result) result=deletionTests(dir);

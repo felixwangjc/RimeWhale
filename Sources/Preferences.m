@@ -208,6 +208,7 @@ NSUInteger RWCandidatesPerPage(NSUserDefaults *defaults) {
 static BOOL enabledByDefault(NSUserDefaults *defaults, NSString *key) {
     return ![defaults objectForKey:key] || [defaults boolForKey:key];
 }
+BOOL RWHabitsEnabled(NSUserDefaults *defaults) { return enabledByDefault(defaults,@"predictHabits"); }
 BOOL RWContinuationsEnabled(NSUserDefaults *defaults) { return enabledByDefault(defaults,@"continuations"); }
 BOOL RWSentenceSuggestionsEnabled(NSUserDefaults *defaults) { return enabledByDefault(defaults,@"autoSentence"); }
 BOOL RWAutoEnglish(NSUserDefaults *defaults) { return enabledByDefault(defaults,@"autoEnglish"); }
@@ -285,8 +286,12 @@ void RWShowPreferences(void) {
     NSButton *follow=[NSButton checkboxWithTitle:@"上屏后连续联想" target:nil action:NULL];
     follow.frame=NSMakeRect(200,294,140,23); follow.state=RWContinuationsEnabled(d); [view addSubview:follow];
     follow.toolTip=@"Tab 采纳首条，⌥ 加数字或点选其他候选，Esc 收起。仅在本机联想。";
-    NSButton *sentence=[NSButton checkboxWithTitle:@"长拼音候选不完整时自动建议整句" target:nil action:NULL];
-    sentence.frame=NSMakeRect(0,263,335,23); sentence.state=RWSentenceSuggestionsEnabled(d); [view addSubview:sentence];
+    NSButton *sentence=[NSButton checkboxWithTitle:@"长拼音自动建议整句" target:nil action:NULL];
+    sentence.toolTip=@"长拼音候选不完整时自动建议整句";
+    NSButton *habits=[NSButton checkboxWithTitle:@"按日常搭配预判" target:nil action:NULL];
+    habits.frame=NSMakeRect(200,263,140,23); habits.state=RWHabitsEnabled(d); [view addSubview:habits];
+    habits.toolTip=@"从连续确认并保留的短词学习。相同搭配重复后，用于联想和输入时的候选排序。仅保存在本机。";
+    sentence.frame=NSMakeRect(0,263,194,23); sentence.state=RWSentenceSuggestionsEnabled(d); [view addSubview:sentence];
     NSPopUpButton *size=popup(view,@"每页候选数",@[@"3",@"4",@"5",@"6",@"7",@"8",@"9"],RWCandidatesPerPage(d)-3,228);
     RWShortcutButton *language=[RWShortcutButton addTo:view title:@"中英自动 ↔ 智能英文" y:196 punctuation:NO];
     NSTextField *direct=[NSTextField labelWithString:@"英文直通"];
@@ -316,6 +321,7 @@ void RWShowPreferences(void) {
     [d setBool:router.state==NSControlStateValueOn forKey:RWAutoSelect];
     [d setBool:stats.state==NSControlStateValueOn forKey:RWModelStatsEnabled];
     [d setBool:automatic.state==NSControlStateValueOn forKey:@"autoEnglish"];
+    [d setBool:habits.state==NSControlStateValueOn forKey:@"predictHabits"];
     [d setBool:follow.state==NSControlStateValueOn forKey:@"continuations"];
     [d setBool:sentence.state==NSControlStateValueOn forKey:@"autoSentence"];
     [d setInteger:size.indexOfSelectedItem+3 forKey:@"candidatesPerPage"];
