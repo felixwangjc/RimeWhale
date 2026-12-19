@@ -33,6 +33,10 @@ RimeWhale 是为 macOS 开发的中英文输入法。本地词典提供即时候
 | 翻译当前高亮候选（中 ↔ 英） | Control + Option + T，Tab 采纳 |
 | 临时暂停个性化 | 输入法菜单中的「暂停学习和模型建议」 |
 
+**上屏后连续联想**默认开启。在中英自动里确认中文，或在智能英文里确认单词，光标旁会列出后续候选。按 Tab 接受第一项、按 ⌥ 加数字选对应项，也可以直接点选。每次选完继续推荐，例如「今天 → 天气 → 很好」。按 Esc 只关闭这轮联想，已经上屏的文字保持不变。下一次确认词语后会重新出现。新拼音或英文可直接输入，普通空格、数字、标点和退格保留原有行为。
+
+联想只在本机查询词库和历史选择。选择过的后续词会靠前，删除错选会降低它在同一前词下的权重。在「设置 → 上屏后连续联想」可以关闭。英文直通、暂停学习、安全输入及无法核对光标前文字时不显示联想。
+
 自动模式结合拼音能否完整切分、英文词典、大小写和刚刚选中的语言进行判断。可试 `hello` 后按空格，或 `woyongAPI` 后按空格得到「我用API」。自动模式也可将一个完整小写英文词夹在拼音中，例如 `woyongpythonxiedaima` 可上屏「我用python写代码」。两侧拼音须能独立解码。
 
 标点模式为「随输入语言」时，数字后直接输入英文标点，适用于 `3.14`、`12:30` 和 `1,000`。手动选择「中文标点」仍使用中文标点。候选列表中的编号与文字分列对齐。
@@ -149,7 +153,7 @@ PG200 在输入法进程的后台队列运行。词库先显示候选，全拼�
 
 带有 FoundationModels 的 macOS 26 或以上 SDK 会额外编译端侧模型组件。旧 SDK 构建仍提供原有输入法和 Ollama。
 
-首次源码构建需要 CMake，并会下载和校验固定版本 b11632 的 llama.cpp。已有 CMake 可通过环境变量 `CMAKE` 指定。另需 macOS、Xcode Command Line Tools、Python 3、Squirrel，以及已经部署的雾凇拼音。本版本默认取 `/Library/Input Methods/Squirrel.app` 和 `~/Library/Rime`，可用 `SQUIRREL_APP`、`RIME_DATA` 指定其他路径。应用内置编译后的词典、拼音索引和 OpenCC，并有自己的学习库。构建不会下载万象或 Nova。`Resources/Models.json` 指定模型地址、大小、校验值和来源。维护者可运行 `python3 scripts/export-models.py` 从本地已验证的文件生成 `build/r2-models/` 供上传。
+首次源码构建需要 CMake，并会下载和校验固定版本 b11632 的 llama.cpp。已有 CMake 可通过环境变量 `CMAKE` 指定。另需 macOS、Xcode Command Line Tools、Python 3、Squirrel，以及已经部署的雾凇拼音。本版本默认取 `/Library/Input Methods/Squirrel.app` 和 `~/Library/Rime`，可用 `SQUIRREL_APP`、`RIME_DATA` 指定其他路径。构建时从雾凇的 `cn_dicts/base.dict.yaml` 和 `Resources/Continuations.txt` 生成只读联想索引。应用内置编译后的词典、拼音索引和 OpenCC，并有自己的学习库。构建不会下载万象或 Nova。`Resources/Models.json` 指定模型地址、大小、校验值和来源。维护者可运行 `python3 scripts/export-models.py` 从本地已验证的文件生成 `build/r2-models/` 供上传。
 
 ```bash
 ./scripts/build.sh

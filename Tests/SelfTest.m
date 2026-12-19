@@ -80,6 +80,7 @@ static void flags(RWSession *session, unsigned short key, NSEventModifierFlags m
 @property(copy) void (^selectRow)(NSUInteger,BOOL);
 @end
 @implementation RWGlossPanel
+- (void)hide { self.rows=nil; self.selectRow=nil; }
 - (void)showModeHint:(NSString *)name caret:(NSRect)caret { [self.hints addObject:name]; }
 - (void)show:(NSArray *)words details:(NSArray *)details translations:(NSIndexSet *)translations
    highlight:(NSUInteger)highlight info:(NSString *)info caret:(NSRect)caret click:(void (^)(NSUInteger,BOOL))click {
@@ -114,6 +115,61 @@ static int glossTests(void) {
     puts("PASS: inline English and Chinese glosses, traditional lookup, homophones, translation click and Option-Return.");
     return 0;
 }
+static int continuationTests(NSString *dir) {
+    NSString *suite=[@"test.rimewhale.next." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [d setBool:NO forKey:RWJevEnabled]; [d setBool:NO forKey:@"privateMode"];
+    [d setInteger:5 forKey:@"candidatesPerPage"];
+    RWTestHost *h=[RWTestHost new];
+    RWGlossPanel *p=[RWGlossPanel new];
+    RWLearning *learn=[[RWLearning alloc] initWithPath:[dir stringByAppendingPathComponent:@"continuations.sqlite3"]];
+    RWSession *s=[[RWSession alloc] initWithClient:(id)h learning:learn panel:p defaults:d];
+    [s setTraditional:NO]; [s setMode:RWAuto];
+    CHECK(RWContinuationsEnabled(d));
+    type(s,h,@"jintian"); CHECK(press(s,h,@" ",49,0));
+    CHECK([h.document isEqual:@"今天"] && !s.choices.count && h.markedRange.location==NSNotFound);
+    CHECK([p.rows.firstObject isEqual:@"天气"] && p.rows.count==5);
+    void (^stale)(NSUInteger,BOOL)=p.selectRow;
+    CHECK(press(s,h,@"",48,0) && [h.document isEqual:@"今天天气"] && [p.rows.firstObject isEqual:@"很好"]);
+    stale(0,NO); CHECK([h.document isEqual:@"今天天气"]);
+    p.selectRow(0,NO); CHECK([h.document isEqual:@"今天天气很好"] && p.rows.count);
+    CHECK(press(s,h,@"",53,0) && !p.rows && [h.document isEqual:@"今天天气很好"]);
+    CHECK(!press(s,h,@"",53,0));
+    type(s,h,@"nihao"); CHECK(press(s,h,@" ",49,0) && [p.rows.firstObject isEqual:@"请问"]);
+    CHECK(press(s,h,@"2",19,NSEventModifierFlagOption) && [h.document hasSuffix:@"你好吗"]);
+    CHECK([learn continuationScores:@"你好" script:0][@"吗"].doubleValue>0.5);
+    CHECK(!press(s,h,@"",51,0)); CHECK([h.document hasSuffix:@"你好"] && !p.rows);
+    type(s,h,@"nihao"); CHECK(press(s,h,@" ",49,0));
+    CHECK([learn continuationScores:@"你好" script:0][@"吗"].doubleValue<0 && ![p.rows containsObject:@"吗"]);
+    type(s,h,@"zidong"); CHECK([s.choices.firstObject.text isEqual:@"自动"]);
+    CHECK(press(s,h,@" ",49,0) && [h.document hasSuffix:@"你好自动"]);
+    CHECK(!press(s,h,@"1",18,0) && [h.document hasSuffix:@"自动1"] && !p.rows);
+    [s setTraditional:YES]; type(s,h,@"jintian"); CHECK(press(s,h,@" ",49,0));
+    CHECK([p.rows.firstObject isEqual:@"天氣"]);
+    CHECK(press(s,h,@"",48,0) && [h.document hasSuffix:@"今天天氣"]);
+    NSString *before=h.document.copy;
+    h.selectedRange=NSMakeRange(0,0); p.selectRow(0,NO); CHECK([h.document isEqual:before] && !p.rows);
+    h.selectedRange=NSMakeRange(h.document.length,0);
+    [s setTraditional:NO]; [s setMode:RWEnglish];
+    type(s,h,@"hello"); CHECK(press(s,h,@" ",49,0) && [p.rows.firstObject isEqual:@"world"]);
+    CHECK(press(s,h,@"",48,0) && [h.document hasSuffix:@"hello world "]);
+    CHECK(press(s,h,@"!",18,NSEventModifierFlagShift) && [h.document hasSuffix:@"hello world!"]);
+    type(s,h,@"hello"); CHECK(press(s,h,@" ",49,0));
+    CHECK(!press(s,h,@" ",49,0) && [h.document hasSuffix:@"hello  "] && !p.rows);
+    [s setMode:RWAuto]; type(s,h,@"nihao"); CHECK(press(s,h,@" ",49,0));
+    before=h.document.copy; [s leave]; CHECK(!p.rows && [before isEqual:h.document]);
+    type(s,h,@"jintian"); [s commitComposition]; CHECK(!p.rows);
+    type(s,h,@"jintian"); h.suppressRead=YES; CHECK(press(s,h,@" ",49,0) && !p.rows); h.suppressRead=NO;
+    [s setPrivate:YES]; type(s,h,@"jintian"); CHECK(press(s,h,@" ",49,0) && !p.rows);
+    [s setPrivate:NO]; [d setBool:NO forKey:@"continuations"];
+    type(s,h,@"jintian"); CHECK(press(s,h,@" ",49,0) && !p.rows);
+    [d setBool:YES forKey:@"continuations"]; [s setMode:RWEnglishDirect];
+    type(s,h,@"hello"); CHECK(!p.rows && [h.document hasSuffix:@"hello"]);
+    [s leave]; [d removePersistentDomainForName:suite];
+    puts("PASS: chained continuations, context, Tab, click, Option-digit, Esc, learning and deletion, typing, script, privacy and stale caret.");
+    return 0;
+}
+
 static int sessionTests(NSString *dir) {
     NSString *db=[dir stringByAppendingPathComponent:@"test.sqlite3"];
     RWLearning *learning=[[RWLearning alloc] initWithPath:db];
@@ -841,6 +897,7 @@ int RWTests(NSString *dataDir) {
     if (!result) result=preferencesTests(dir);
     if (!result) result=shiftTests();
     if (!result) result=glossTests();
+    if (!result) result=continuationTests(dir);
     if (!result) result=sessionTests(dir);
     if (!result) result=adaptiveTests(dir);
     if (!result) result=deletionTests(dir);
@@ -1258,7 +1315,19 @@ int RWNativeTest(RWLearning *learning) {
     CHECK(settings.enabled && settings.action && [settings.target respondsToSelector:settings.action]);
     [pick performClick:nil];
     CHECK(!editor.hasMarkedText && [editor.string isEqual:@"感觉"]);
-    CHECK(panel); CGFloat anchor=NSMinX(panel.frame);
+    CHECK(panel.isVisible); CGFloat anchor=NSMinX(panel.frame);
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.1]];
+    CHECK(panel.isVisible && sendKey(@"",53) && !panel.isVisible && [editor.string isEqual:@"感觉"]);
+    for (NSString *c in @[@"j",@"i",@"n",@"t",@"i",@"a",@"n"]) CHECK(sendKey(c,0));
+    CHECK(sendKey(@" ",49) && [editor.string hasSuffix:@"今天"] && panel.isVisible);
+    CHECK(sendKey(@"",48) && [editor.string hasSuffix:@"今天天气"] && panel.isVisible);
+    NSButton *continued=nil;
+    for (NSView *v in panel.contentView.subviews)
+        if ([v isKindOfClass:NSButton.class] && [[(NSButton *)v accessibilityLabel] isEqual:@"1 很好"]) continued=(NSButton *)v;
+    CHECK(continued); [continued performClick:nil];
+    CHECK([editor.string hasSuffix:@"今天天气很好"] && !editor.hasMarkedText && panel.isVisible);
+    CHECK(sendKey(@"",53) && !panel.isVisible && [editor.string hasSuffix:@"今天天气很好"]);
+    puts("PASS: native continuation persists, Tab and click chain, Esc preserves committed text.");
     editor.suppressCaret=YES;
     NSEvent *next=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
                               windowNumber:0 context:nil characters:@"n" charactersIgnoringModifiers:@"n" isARepeat:NO keyCode:45];

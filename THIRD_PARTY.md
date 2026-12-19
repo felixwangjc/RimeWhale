@@ -5,7 +5,7 @@
 | 组件 | 本版用途 | 上游 |
 | --- | --- | --- |
 | librime、librime-octagram | 拼音解码、词典、统计语言模型。动态库取自本机 Squirrel 安装包，C 接口头文件对应 librime 1.16.0 | [librime](https://github.com/rime/librime)、[octagram](https://github.com/lotem/librime-octagram)、[Squirrel](https://github.com/rime/squirrel) |
-| 雾凇拼音 | 编译后的词典和拼音索引，从 8105 字表提取合法拼音音节 | [rime-ice](https://github.com/iDvel/rime-ice) |
+| 雾凇拼音 | 编译后的词典和拼音索引，从 8105 字表提取合法拼音音节，从基础词库生成本地联想索引 | [rime-ice](https://github.com/iDvel/rime-ice) |
 | 万象语法模型 | 本地整句组词，按需下载 `wanxiang-lts-zh-hans.gram`，模型文件内容沿用上游 | [RIME-LMDG](https://github.com/amzxyz/RIME-LMDG/tree/wanxiang) |
 | OpenCC | 简体转通用繁体的配置和字词数据 | [OpenCC](https://github.com/BYVoid/OpenCC) |
 | llama.cpp b11632 | 随应用静态链接的 CPU 推理核心 | [llama.cpp](https://github.com/ggml-org/llama.cpp/tree/b11632) |

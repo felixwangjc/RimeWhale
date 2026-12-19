@@ -14,7 +14,7 @@ app="$stage/RimeWhale.app"
 bundle="$app/Contents"
 res="$bundle/Resources"
 fw="$bundle/Frameworks"
-for file in "$squirrel/Frameworks/librime.1.dylib" "$squirrel/Frameworks/rime-plugins/librime-octagram.dylib" "$ice/build/rime_ice.table.bin" "$ice/build/rime_ice.prism.bin" "$ice/cn_dicts/8105.dict.yaml"; do
+for file in "$squirrel/Frameworks/librime.1.dylib" "$squirrel/Frameworks/rime-plugins/librime-octagram.dylib" "$ice/build/rime_ice.table.bin" "$ice/build/rime_ice.prism.bin" "$ice/cn_dicts/8105.dict.yaml" "$ice/cn_dicts/base.dict.yaml"; do
     [[ -f "$file" ]] || { echo "Missing dependency: $file" >&2; exit 1; }
 done
 mkdir -p "$bundle/MacOS" "$fw" "$res/Rime/build" "$res/en.lproj" "$res/zh-Hans.lproj"
@@ -27,6 +27,7 @@ cp 安装本地PG200模型.command "$res/"
 mkdir -p "$res/Hallelujah"
 cp Vendor/Hallelujah/* "$res/Hallelujah/"
 python3 scripts/index-glosses.py "$res/Hallelujah/words_with_frequency_and_translation_and_ipa.sqlite3"
+python3 scripts/index-continuations.py "$ice/cn_dicts/base.dict.yaml" "$res/continuations.sqlite3"
 cp Resources/Info.plist "$bundle/"
 cp Resources/RimeWhale.icns "$res/"
 cp "$squirrel/Frameworks/librime.1.dylib" "$squirrel/Frameworks/rime-plugins/librime-octagram.dylib" "$fw/"

@@ -1,6 +1,7 @@
 #import <Cocoa/Cocoa.h>
 
 NSUInteger RWCandidatesPerPage(NSUserDefaults *defaults);
+BOOL RWContinuationsEnabled(NSUserDefaults *defaults);
 BOOL RWSentenceSuggestionsEnabled(NSUserDefaults *defaults);
 BOOL RWAutoEnglish(NSUserDefaults *defaults);
 BOOL RWFuzzyEnabled(NSUserDefaults *defaults);

@@ -2,7 +2,9 @@
 
 enum { RWEnglishLearningScope = 2 }; // 0 and 1 are the persisted Chinese script IDs.
 
+extern NSString * const RWContinuationCode;
 @interface RWLearning : NSObject
+- (NSDictionary<NSString *,NSNumber *> *)continuationScores:(NSString *)cue script:(NSInteger)script;
 - (instancetype)initWithPath:(NSString *)path;
 - (void)accept:(NSString *)word code:(NSString *)code script:(NSInteger)traditional
        cue:(NSString *)cue explicit:(BOOL)explicitChoice generated:(BOOL)generated oldWord:(NSString *)oldWord oldCode:(NSString *)oldCode deletionDebit:(double)debit;

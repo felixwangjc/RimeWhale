@@ -31,6 +31,8 @@ static NSString *cueKey(NSString *cue) {
     return [[NSData dataWithBytes:digest length:sizeof(digest)] base64EncodedStringWithOptions:0];
 }
 
+// A key that cannot be typed as a pinyin or smart English spelling.
+NSString * const RWContinuationCode=@"-next-";
 @implementation RWLearning {
     sqlite3 *_db;
 }
@@ -42,9 +44,31 @@ static NSString *cueKey(NSString *cue) {
         "CREATE TABLE IF NOT EXISTS retained_word(script INTEGER,code TEXT,word TEXT,PRIMARY KEY(script,code,word));"
         "CREATE TABLE IF NOT EXISTS preference (script INTEGER, code TEXT, word TEXT, score REAL NOT NULL, repairs INTEGER NOT NULL, updated REAL NOT NULL, PRIMARY KEY(script,code,word));"
         "CREATE TABLE IF NOT EXISTS choice_evidence (script INTEGER, code TEXT, cue TEXT, word TEXT, score REAL NOT NULL, repairs INTEGER NOT NULL, updated REAL NOT NULL, PRIMARY KEY(script,code,cue,word));"
+        "CREATE INDEX IF NOT EXISTS next_choice ON choice_evidence(script,cue) WHERE cue<>'' AND cue<>'*';"
         "CREATE INDEX IF NOT EXISTS english_choice_word ON choice_evidence(word,code) WHERE script=2 AND cue=''";
     if (sqlite3_exec(_db,schema,NULL,NULL,NULL)!=SQLITE_OK) return nil;
     return self;
+}
+- (NSDictionary<NSString *,NSNumber *> *)continuationScores:(NSString *)cue script:(NSInteger)script {
+    NSString *key=cueKey(cue);
+    if (!key.length) return @{};
+    sqlite3_stmt *stmt=NULL;
+    const char *sql="SELECT word,sum(score/(1+max(0,?3-updated)/2592000)) AS weight FROM choice_evidence "
+        "WHERE script=?1 AND cue=?2 AND cue<>'' AND cue<>'*' GROUP BY word ORDER BY abs(weight) DESC, word LIMIT 32";
+    if (sqlite3_prepare_v2(_db,sql,-1,&stmt,NULL)!=SQLITE_OK) return @{};
+    sqlite3_bind_int(stmt,1,script); bindString(stmt,2,key);
+    sqlite3_bind_double(stmt,3,NSDate.date.timeIntervalSince1970);
+    NSMutableDictionary *result=[NSMutableDictionary dictionary];
+    while (sqlite3_step(stmt)==SQLITE_ROW) {
+        const char *text=(const char *)sqlite3_column_text(stmt,0);
+        if (!text) continue;
+        NSString *word=@(text);
+        if (script==RWEnglishLearningScope ? englishWordPair(word,word) :
+            (shortWord(word) && [word rangeOfString:@"^\\p{Han}+$" options:NSRegularExpressionSearch].location!=NSNotFound))
+            result[word]=@(sqlite3_column_double(stmt,1));
+    }
+    sqlite3_finalize(stmt);
+    return result;
 }
 - (BOOL)changeRetainedWord:(NSString *)word code:(NSString *)code script:(BOOL)script sql:(const char *)sql {
     if (!allowedWord(word,code) || word.length<2) return NO;
@@ -117,7 +141,7 @@ static NSString *cueKey(NSString *cue) {
         ok=[self update:word code:code script:script cueKey:key delta:changed ? 4 : (explicitChoice ? 0.8 : 0.2) repairs:(explicitChoice && generated ? 1 : 0)];
     if (ok && changed) {
         ok=[self update:oldWord code:oldCode script:script cueKey:key delta:-4+debit repairs:0];
-        if (ok && ![code isEqual:oldCode])
+        if (ok && ![oldCode isEqual:RWContinuationCode] && ![code isEqual:oldCode])
             ok=[self update:word code:oldCode script:script cueKey:@"*" delta:2 repairs:1];
     }
     if (!ok || sqlite3_exec(_db,"COMMIT",NULL,NULL,NULL)!=SQLITE_OK)

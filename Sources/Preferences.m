@@ -208,6 +208,7 @@ NSUInteger RWCandidatesPerPage(NSUserDefaults *defaults) {
 static BOOL enabledByDefault(NSUserDefaults *defaults, NSString *key) {
     return ![defaults objectForKey:key] || [defaults boolForKey:key];
 }
+BOOL RWContinuationsEnabled(NSUserDefaults *defaults) { return enabledByDefault(defaults,@"continuations"); }
 BOOL RWSentenceSuggestionsEnabled(NSUserDefaults *defaults) { return enabledByDefault(defaults,@"autoSentence"); }
 BOOL RWAutoEnglish(NSUserDefaults *defaults) { return enabledByDefault(defaults,@"autoEnglish"); }
 BOOL RWFuzzyEnabled(NSUserDefaults *defaults) { return enabledByDefault(defaults,@"fuzzyPinyin"); }
@@ -280,7 +281,10 @@ void RWShowPreferences(void) {
     NSButton *phrases=[NSButton buttonWithTitle:@"英文短语替换…" target:RWModelMenuAction.class action:@selector(editExpansions:)];
     phrases.frame=NSMakeRect(186,325,148,28); [view addSubview:phrases];
     NSButton *automatic=[NSButton checkboxWithTitle:@"自动识别英文和中英混输" target:nil action:NULL];
-    automatic.frame=NSMakeRect(0,294,335,23); automatic.state=RWAutoEnglish(d); [view addSubview:automatic];
+    automatic.frame=NSMakeRect(0,294,194,23); automatic.state=RWAutoEnglish(d); [view addSubview:automatic];
+    NSButton *follow=[NSButton checkboxWithTitle:@"上屏后连续联想" target:nil action:NULL];
+    follow.frame=NSMakeRect(200,294,140,23); follow.state=RWContinuationsEnabled(d); [view addSubview:follow];
+    follow.toolTip=@"Tab 采纳首条，⌥ 加数字或点选其他候选，Esc 收起。仅在本机联想。";
     NSButton *sentence=[NSButton checkboxWithTitle:@"长拼音候选不完整时自动建议整句" target:nil action:NULL];
     sentence.frame=NSMakeRect(0,263,335,23); sentence.state=RWSentenceSuggestionsEnabled(d); [view addSubview:sentence];
     NSPopUpButton *size=popup(view,@"每页候选数",@[@"3",@"4",@"5",@"6",@"7",@"8",@"9"],RWCandidatesPerPage(d)-3,228);
@@ -312,6 +316,7 @@ void RWShowPreferences(void) {
     [d setBool:router.state==NSControlStateValueOn forKey:RWAutoSelect];
     [d setBool:stats.state==NSControlStateValueOn forKey:RWModelStatsEnabled];
     [d setBool:automatic.state==NSControlStateValueOn forKey:@"autoEnglish"];
+    [d setBool:follow.state==NSControlStateValueOn forKey:@"continuations"];
     [d setBool:sentence.state==NSControlStateValueOn forKey:@"autoSentence"];
     [d setInteger:size.indexOfSelectedItem+3 forKey:@"candidatesPerPage"];
     [language saveTo:d];

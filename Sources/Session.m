@@ -1,4 +1,5 @@
 #import "Session.h"
+#import "Continuations.h"
 #import "ModelRouter.h"
 #import "Shortcuts.h"
 #import "English.h"
@@ -10,7 +11,7 @@
 #import "PG200.h"
 #import <Carbon/Carbon.h>
 
-typedef NS_ENUM(NSUInteger, RWSelection) { RWAutomatic, RWDeliberate, RWRaw };
+typedef NS_ENUM(NSUInteger, RWSelection) { RWAutomatic, RWDeliberate, RWRaw, RWImplicit, RWContinuation };
 
 NSString *RWModeName(RWMode mode) {
     switch (mode) {
@@ -80,6 +81,8 @@ static BOOL englishText(RWCandidate *item) {
     NSMutableArray<RWRepair *> *_history;
     RWPendingDeletion *_pendingDeletion;
     NSString *_typed, *_context, *_cue, *_appKey;
+    NSArray<NSString *> *_continuations;
+    NSString *_continuationCue;
     NSUInteger _focus, _nextLocation;
     NSInteger _modelIndex;
     NSUInteger _revision;
@@ -127,13 +130,20 @@ static BOOL englishText(RWCandidate *item) {
     _revision++;
     _novaFinished=NO; _novaFailed=NO; _generationStatus=nil; _generatedChoice=nil; _translation=NO; _appleFallback=NO; _appleFinished=NO;
 }
+- (void)dismissContinuations {
+    if (!_continuations) return;
+    _continuations=nil; _continuationCue=nil;
+    [_panel hide];
+}
 - (void)reset {
+    [self dismissContinuations];
     [self invalidateGeneration]; _automaticRoute=nil;
     [_engine clear]; [_pg200 cancel]; [_nova cancel]; [_model cancel]; [_jev cancel]; [_panel hide]; _typed=@""; _lettersAfterCaret=0; _choices=@[];
     _focus=0; _promoted=NO; _modelIndex=-1; _pg200Result=nil; _pg200Finished=NO; _pg200Failed=NO; _localContext=nil; _partial=NO; _replacement=nil;
     [self reloadIfNeeded];
 }
 - (void)forgetContext {
+    [self dismissContinuations];
     _lastKeyWasDigit=NO; _smartSpace=NO;
     [self verifyRetainedWords]; [_newlySavedWords removeAllObjects]; _englishBoost=NO;
     _pendingDeletion=nil; [_history removeAllObjects];
@@ -154,7 +164,7 @@ static BOOL englishText(RWCandidate *item) {
     [_defaults setInteger:value forKey:_appKey];
     if (changed && _panel && !IsSecureEventInputEnabled()) {
         // Finishing a composition can move the insertion point.
-        [self updateModeHintCaret];
+        [self updateInsertionCaret];
         [_panel showModeHint:RWModeName(_mode) caret:validCaret(_lastCaret) ? _lastCaret : NSZeroRect];
     }
 }
@@ -180,7 +190,7 @@ static BOOL englishText(RWCandidate *item) {
 - (BOOL)novaUnavailable { return _novaFailed; }
 - (NSString *)jevIssue { return _jev.lastIssue; }
 - (NSString *)suggestedWord { return _modelIndex>=0 && (NSUInteger)_modelIndex<_choices.count ? _choices[(NSUInteger)_modelIndex].text : nil; }
-- (void)updateModeHintCaret {
+- (void)updateInsertionCaret {
     // IMK indexes are relative to the inline session. Without marked
     // text, zero requests the current selection even in a long document.
     @try {
@@ -652,11 +662,53 @@ static BOOL englishText(RWCandidate *item) {
         }
     });
 }
+// Continuations never create marked text. Before accepting one, verify the
+// insertion point and the text we committed, including a smart English space.
+- (BOOL)continuationAnchorIsCurrent {
+    if (_privateMode || IsSecureEventInputEnabled() || !RWContinuationsEnabled(_defaults) ||
+        _typed.length || !_context.length || _nextLocation==NSNotFound || _nextLocation<_context.length) return NO;
+    @try {
+        NSRange mark=[_client markedRange];
+        if ((mark.location!=NSNotFound && mark.length) ||
+            !NSEqualRanges([_client selectedRange],NSMakeRange(_nextLocation,0))) return NO;
+        return [[self readRange:NSMakeRange(_nextLocation-_context.length,_context.length)] isEqual:_context];
+    } @catch (NSException *ex) { return NO; }
+}
+- (BOOL)acceptContinuation:(NSUInteger)index {
+    if (index>=_continuations.count) return NO;
+    if (![self continuationAnchorIsCurrent]) { [self dismissContinuations]; return NO; }
+    NSString *word=_continuations[index];
+    _cue=_continuationCue;
+    [self dismissContinuations];
+    [self commitText:word english:_mode==RWEnglish selection:RWContinuation];
+    return YES;
+}
+- (void)offerContinuationsAfter:(NSString *)word english:(BOOL)english {
+    if (!_panel || _mode==RWEnglishDirect || english!=(_mode==RWEnglish) || ![self continuationAnchorIsCurrent]) return;
+    if (english && ![_context hasSuffix:@" "]) return;
+    if (!english && [word rangeOfString:@"[一-鿿]$" options:NSRegularExpressionSearch].location==NSNotFound) return;
+    NSString *cue=english ? word.lowercaseString : word;
+    NSInteger script=english ? RWEnglishLearningScope : _traditional;
+    NSDictionary *scores=[_learning continuationScores:cue script:script];
+    NSArray *words=RWContinuations(_context,cue,_traditional,english,scores,RWCandidatesPerPage(_defaults));
+    if (!words.count) return;
+    _continuations=words; _continuationCue=cue;
+    NSMutableArray *details=[NSMutableArray array];
+    for (NSString *item in words) [details addObject:english ? RWEnglishGloss(item) : @""];
+    [self updateInsertionCaret];
+    __weak RWSession *weakSelf=self;
+    [_panel show:words details:details translations:[NSIndexSet indexSet] highlight:0
+            info:@"联想   Tab 首选 · ⌥数字 · Esc 收起" caret:validCaret(_lastCaret) ? _lastCaret : NSZeroRect
+            click:^(NSUInteger row, BOOL translate) {
+        RWSession *s=weakSelf;
+        if (s && s->_continuations==words) [s acceptContinuation:row];
+    }];
+}
 - (void)commitText:(NSString *)word english:(BOOL)english selection:(RWSelection)selection {
     if (!word.length) { [self cancel]; return; }
-    NSRange mark=[_client markedRange];
-    NSUInteger start=mark.location;
-    NSString *code=_typed;
+    BOOL continuation=selection==RWContinuation;
+    NSUInteger start=continuation ? _nextLocation : [_client markedRange].location;
+    NSString *code=continuation ? RWContinuationCode : _typed;
     BOOL assembled=_partial;
     BOOL generated=!_translation && [_generatedChoice.text isEqual:word];
     // Append only on candidate confirmation. Raw commits (e.g. focus loss)
@@ -668,7 +720,7 @@ static BOOL englishText(RWCandidate *item) {
     RWRepair *repair=_replacement;
     BOOL verifiedRepair=repair && [repair readyAt:NSMakeRange(start,0)];
     [_client insertText:output replacementRange:activeRange()];
-    if (!_privateMode && selection!=RWRaw && !assembled && !IsSecureEventInputEnabled()) {
+    if (!_privateMode && !continuation && selection!=RWRaw && !assembled && !IsSecureEventInputEnabled()) {
         [_stats commit:word];
         for (NSString *route in _observations) {
             NSArray *answer=_observations[route];
@@ -686,12 +738,12 @@ static BOOL englishText(RWCandidate *item) {
         _context=updated.length>48 ? [updated substringWithRange:[updated rangeOfComposedCharacterSequencesForRange:NSMakeRange(updated.length-48,48)]] : updated;
         BOOL correctedLiteral=_mode==RWEnglish && verifiedRepair && RWEnglishWord(word);
         if ((selection!=RWRaw || correctedLiteral) && (_mode==RWEnglish || !english || RWEnglishWord(word))) {
-            [_learning accept:word code:code script:_mode==RWEnglish ? RWEnglishLearningScope : _traditional cue:_cue explicit:selection==RWDeliberate generated:generated oldWord:verifiedRepair ? repair.word : nil oldCode:verifiedRepair ? repair.code : nil deletionDebit:verifiedRepair ? repair.deletionDebit : 0];
+            [_learning accept:word code:code script:_mode==RWEnglish ? RWEnglishLearningScope : _traditional cue:_cue explicit:(selection==RWDeliberate || continuation) generated:generated oldWord:verifiedRepair ? repair.word : nil oldCode:verifiedRepair ? repair.code : nil deletionDebit:verifiedRepair ? repair.deletionDebit : 0];
             if (start!=NSNotFound && NSEqualRanges(after,NSMakeRange(start+output.length,0))) {
                 if (!english && (assembled || generated))
                     [self trackWord:word code:code start:start];
                 RWRepair *previous=_history.lastObject;
-                if (!english && previous && previous.word.length+word.length<=6 &&
+                if (!english && !continuation && previous && ![previous.code isEqual:RWContinuationCode] && previous.word.length+word.length<=6 &&
                     NSMaxRange(previous.remainingRange)==start &&
                     [previous.remainingText isEqual:previous.word] && [[self readRange:previous.remainingRange] isEqual:previous.word])
                     [self trackWord:[previous.word stringByAppendingString:word]
@@ -707,6 +759,9 @@ static BOOL englishText(RWCandidate *item) {
             }
         }
         _cue=!english && word.length<=12 ? word : nil;
+        if (selection!=RWRaw && selection!=RWImplicit && start!=NSNotFound &&
+            NSEqualRanges(after,NSMakeRange(start+output.length,0)))
+            [self offerContinuationsAfter:word english:english];
     }
 }
 - (void)pick:(NSUInteger)index selection:(RWSelection)selection {
@@ -721,15 +776,16 @@ static BOOL englishText(RWCandidate *item) {
     [self commitText:text ?: item.text english:item.english selection:selection];
 }
 - (void)finish {
+    [self dismissContinuations];
     if (!_typed.length) return;
     if (_mode==RWEnglish) {
         [self commitText:_typed english:YES selection:RWRaw];
         return;
     }
     NSString *preview=_partial ? _engine.preedit : _typed;
-    if (_choices.count) [self pick:_focus selection:RWAutomatic];
+    if (_choices.count) [self pick:_focus selection:RWImplicit];
     // A host-requested commit must also finish any remaining Rime segments.
-    for (NSUInteger i=0; _typed.length && _choices.count && i<32; i++) [self pick:0 selection:RWAutomatic];
+    for (NSUInteger i=0; _typed.length && _choices.count && i<32; i++) [self pick:0 selection:RWImplicit];
     if (_typed.length) [self commitText:preview english:NO selection:RWRaw];
 }
 - (void)reloadIfNeeded {
@@ -929,6 +985,18 @@ static BOOL englishText(RWCandidate *item) {
         return !flagsChanged;
     }
     if (flagsChanged) return NO;
+    if (_continuations) {
+        NSEventModifierFlags modifiers=event.modifierFlags & (NSEventModifierFlagShift|NSEventModifierFlagOption|NSEventModifierFlagControl|NSEventModifierFlagCommand);
+        if (!modifiers && event.keyCode==53) { [self dismissContinuations]; return YES; }
+        if (!modifiers && event.keyCode==48) return event.isARepeat || [self acceptContinuation:0];
+        if (modifiers==NSEventModifierFlagOption) {
+            NSInteger digit=event.charactersIgnoringModifiers.integerValue;
+            if (digit>0 && digit<=(NSInteger)_continuations.count)
+                return event.isARepeat || [self acceptContinuation:(NSUInteger)digit-1];
+        }
+        // Let normal text, digits, backspace and punctuation keep their usual behavior.
+        [self dismissContinuations];
+    }
     BOOL followsSpace=_smartSpace; _smartSpace=NO;
     BOOL afterDigit=_lastKeyWasDigit; _lastKeyWasDigit=NO;
     NSString *chars=event.characters ?: @"";
