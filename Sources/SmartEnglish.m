@@ -114,7 +114,7 @@ NSString *RWEnglishCaseLike(NSString *word, NSString *token) {
     return word;
 }
 
-NSArray<NSString *> *RWSmartEnglishChoices(NSString *token, NSDictionary *expansions) {
+NSArray<NSString *> *RWSmartEnglishSuggestions(NSString *token, NSDictionary *expansions) {
     if (!token.length) return @[];
     NSString *key=token.lowercaseString;
     NSMutableOrderedSet *results=[NSMutableOrderedSet orderedSet];
@@ -122,8 +122,6 @@ NSArray<NSString *> *RWSmartEnglishChoices(NSString *token, NSDictionary *expans
     if ([expansion isKindOfClass:NSString.class] && expansion.length) [results addObject:expansion];
     NSArray *prefix=lookup("SELECT word FROM words WHERE word>=?1 AND word < ?1||char(127) ORDER BY frequency DESC,word LIMIT 12",key);
     BOOL exact=lookup("SELECT word FROM words WHERE word=?1",key).count>0;
-    BOOL mixedCase=![token isEqual:key] && ![token isEqual:token.uppercaseString] && ![token isEqual:token.capitalizedString];
-    if (exact || key.length<3 || mixedCase) [results addObject:token];
     for (NSString *word in prefix) [results addObject:RWEnglishCaseLike(word,token)];
     if (key.length>=3 && key.length<=32) {
         if (!exact) {
@@ -139,6 +137,6 @@ NSArray<NSString *> *RWSmartEnglishChoices(NSString *token, NSDictionary *expans
         if (!exact && !prefix.count)
             for (NSString *word in phonetic(key)) [results addObject:RWEnglishCaseLike(word,token)];
     }
-    if (![results containsObject:token]) [results insertObject:token atIndex:MIN(1,results.count)];
+    [results removeObject:token];
     return results.array;
 }

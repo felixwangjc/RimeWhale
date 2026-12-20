@@ -304,7 +304,7 @@ static BOOL englishText(RWCandidate *item) {
                     status,_promoted ? @" · 语境首选" : (_choices.firstObject.habitual ? @" · 常选首选" : @""),_traditional?@"繁":@"简",_typed,
                     (unsigned long)(page/pageSize+1),(unsigned long)((_choices.count+pageSize-1)/pageSize)];
     if (self.suggestedWord && _modelIndex==1) info=[info stringByAppendingFormat:@"    %@  %@",page==0 ? @"2 / Tab" : @"Tab",self.suggestedWord];
-    if (_mode==RWEnglish) info=[NSString stringWithFormat:@"智能英文%@  %lu/%lu    %@",_choices.firstObject.habitual ? @" · 常选首选" : @"",(unsigned long)(page/pageSize+1),
+    if (_mode==RWEnglish) info=[NSString stringWithFormat:@"智能英文%@  %lu/%lu    %@",_choices.count>1 && _choices[1].habitual ? @" · 常选建议" : @"",(unsigned long)(page/pageSize+1),
         (unsigned long)((_choices.count+pageSize-1)/pageSize),RWEnglishDefinition(_choices[_focus].text)];
     if (_generationStatus.length) info=[info stringByAppendingFormat:@"    %@",_generationStatus];
     [self updateCaret];
@@ -381,8 +381,7 @@ static BOOL englishText(RWCandidate *item) {
     BOOL english=_mode==RWEnglish;
     if (first.habitual || (!english && !_chineseRanking)) return;
     NSString *token=_typed.lowercaseString;
-    if (english && (token.length<2 || [first.text.lowercaseString isEqual:token] ||
-        [_defaults dictionaryForKey:@"englishExpansions"][token])) return;
+    if (english && (token.length<2 || [_defaults dictionaryForKey:@"englishExpansions"][token])) return;
     NSUInteger leader=NSNotFound;
     double best=0;
     for (NSUInteger i=0;i<MIN(_choices.count,24);i++) {
@@ -411,13 +410,18 @@ static BOOL englishText(RWCandidate *item) {
     if (_mode==RWEnglish) {
         NSMutableArray *choices=[NSMutableArray array];
         NSDictionary *expansions=[_defaults dictionaryForKey:@"englishExpansions"];
-        for (NSString *word in RWSmartEnglishChoices(_typed,expansions)) {
+        for (NSString *word in RWSmartEnglishSuggestions(_typed,expansions)) {
             RWCandidate *candidate=[RWCandidate word:word index:-1];
             candidate.english=YES;
             [choices addObject:candidate];
         }
         _choices=(_learning && !_privateMode) ? [_learning rankEnglish:choices token:_typed expansion:expansions[_typed.lowercaseString]] : choices.copy;
         [self applyHabitScores];
+        // The literal is never scored. Even a learned correction or a custom
+        // expansion must require an explicit selection.
+        RWCandidate *literal=[RWCandidate word:_typed index:-1];
+        literal.english=YES;
+        _choices=[@[literal] arrayByAddingObjectsFromArray:_choices];
         [_client setMarkedText:_typed selectionRange:NSMakeRange(_typed.length-_lettersAfterCaret,0) replacementRange:activeRange()];
         [self display];
         return;

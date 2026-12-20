@@ -263,6 +263,10 @@ static int habitTests(NSString *dir) {
     }
     [s leave]; type(s,h,@"hello"); CHECK(press(s,h,@" ",49,0) && [p.rows.firstObject isEqual:@"apple"]);
     CHECK(press(s,h,@"",48,0) && [h.document hasSuffix:@"hello apple "]);
+    [s leave]; type(s,h,@"hello"); CHECK(press(s,h,@" ",49,0));
+    type(s,h,@"app");
+    CHECK([s.choices.firstObject.text isEqual:@"app"] && [s.choices[1].text isEqual:@"apple"]);
+    CHECK(s.choices[1].habitual && press(s,h,@" ",49,0) && [h.document hasSuffix:@"hello app "]);
     [s setMode:RWAuto];
     for (int i=0;i<2;i++) CHECK([learn recordPair:@"油箱" after:@"汽车" script:0 undo:NO]);
     type(s,h,@"qiche"); CHECK(press(s,h,@" ",49,0)); type(s,h,@"youxiang");
@@ -294,6 +298,7 @@ static int sessionTests(NSString *dir) {
     for (NSArray *sample in @[@[@"conectivity",@"connectivity"],@[@"kerrage",@"courage"],@[@"cerrage",@"courage"],
                                @[@"aosome",@"awesome"],@[@"ausome",@"awesome"],@[@"suanfa",@"algorithm"],@[@"brb",@"be right back"]]) {
         type(s,host,sample[0]);
+        CHECK([s.choices.firstObject.text isEqual:sample[0]]);
         NSUInteger rank=[[s.choices valueForKey:@"text"] indexOfObject:sample[1]];
         fprintf(stderr,"English %s → %s: rank %ld\n",[sample[0] UTF8String],[sample[1] UTF8String],rank==NSNotFound ? -1L : (long)rank+1);
         CHECK(choose(s,host,sample[1]));
@@ -303,8 +308,13 @@ static int sessionTests(NSString *dir) {
     type(s,host,@"hell"); CHECK([s.choices.firstObject.text isEqual:@"hell"]);
     CHECK(choose(s,host,@"hello") && [host.document hasSuffix:@"hello "]);
     type(s,host,@"Hello"); press(s,host,@" ",49,0); CHECK([host.document hasSuffix:@"hello Hello "]);
-    type(s,host,@"brb"); press(s,host,@"\r",36,0); CHECK([host.document hasSuffix:@"be right back "]);
-    type(s,host,@"brb"); press(s,host,@"",48,0); CHECK([host.document hasSuffix:@"be right back be right back "]);
+    type(s,host,@"brb"); CHECK(press(s,host,@"\r",36,0) && [host.document hasSuffix:@"brb "]);
+    type(s,host,@"brb"); CHECK(press(s,host,@"",48,0) && [host.document hasSuffix:@"brb brb "]);
+    type(s,host,@"brb"); CHECK(press(s,host,@"2",19,0) && [host.document hasSuffix:@"be right back "]);
+    type(s,host,@"Conectivity"); CHECK(press(s,host,@" ",49,0) && [host.document hasSuffix:@"Conectivity "]);
+    type(s,host,@"iPhonE"); CHECK(press(s,host,@"1",18,0) && [host.document hasSuffix:@"iPhonE "]);
+    type(s,host,@"teh"); CHECK(press(s,host,@"",51,0) && [s.choices.firstObject.text isEqual:@"te"]);
+    type(s,host,@"H"); CHECK([s.choices.firstObject.text isEqual:@"teH"]); [s cancel];
     for (NSNumber *pageSize in @[@3,@5,@9]) {
         [defaults setInteger:pageSize.integerValue forKey:@"candidatesPerPage"];
         type(s,host,@"pro");
@@ -703,7 +713,8 @@ static int englishLearningTests(NSString *dir) {
     [s setMode:RWAuto];
     flags(s,60,NSEventModifierFlagShift); flags(s,60,0); CHECK(s.mode==RWEnglish);
     for (NSArray *pair in @[@[@"integ",@"integration"],@[@"sched",@"scheduler"],@[@"progr",@"programming"]]) {
-        type(s,h,pair[0]); NSString *wrong=s.choices.firstObject.text;
+        type(s,h,pair[0]); CHECK([s.choices.firstObject.text isEqual:pair[0]]);
+        NSString *wrong=s.choices[1].text;
         CHECK(![wrong isEqual:pair[1]]);
         CHECK(choose(s,h,wrong)); // The mistaken selection is positive evidence until corrected.
         CHECK([h.document hasSuffix:[wrong stringByAppendingString:@" "]]);
@@ -711,23 +722,23 @@ static int englishLearningTests(NSString *dir) {
         h.selectedRange=NSMakeRange(h.document.length-erase,erase);
         CHECK(!press(s,h,@"",51,0));
         type(s,h,pair[1]); CHECK(choose(s,h,pair[1])); // Re-enter with the full spelling.
-        type(s,h,pair[0]); CHECK([s.choices.firstObject.text isEqual:pair[1]]);
+        type(s,h,pair[0]); CHECK([s.choices.firstObject.text isEqual:pair[0]] && [s.choices[1].text isEqual:pair[1]]);
         NSUInteger index=[[s.choices valueForKey:@"text"] indexOfObject:wrong];
-        CHECK(index!=NSNotFound && index>0 && s.choices[index].disfavored); [s cancel];
+        CHECK(index!=NSNotFound && index>1 && s.choices[index].disfavored); [s cancel];
     }
     // The long word exceeds the Chinese learning limit. Keep its history across a real separator.
     for (NSUInteger i=0;i<3;i++) { type(s,h,@"confiden"); CHECK(choose(s,h,@"confidentiality")); }
-    type(s,h,@"Confiden"); CHECK([s.choices.firstObject.text isEqual:@"Confidentiality"]);
-    CHECK(press(s,h,@" ",49,0)); CHECK([h.document hasSuffix:@"Confidentiality "]); press(s,h,@"",51,0);
+    type(s,h,@"Confiden"); CHECK([s.choices.firstObject.text isEqual:@"Confiden"] && [s.choices[1].text isEqual:@"Confidentiality"]);
+    CHECK(press(s,h,@"2",19,0)); CHECK([h.document hasSuffix:@"Confidentiality "]); press(s,h,@"",51,0);
     for (NSUInteger i=0;i<15;i++) press(s,h,@"",51,0);
     type(s,h,@"confiden"); CHECK(choose(s,h,@"confidence"));
-    type(s,h,@"confiden"); CHECK([s.choices.firstObject.text isEqual:@"confidence"]); [s cancel];
-    [s setPrivate:YES]; type(s,h,@"integ"); CHECK(![s.choices.firstObject.text isEqual:@"integration"]);
+    type(s,h,@"confiden"); CHECK([s.choices.firstObject.text isEqual:@"confiden"] && [s.choices[1].text isEqual:@"confidence"]); [s cancel];
+    [s setPrivate:YES]; type(s,h,@"integ"); CHECK([s.choices.firstObject.text isEqual:@"integ"] && ![s.choices[1].text isEqual:@"integration"]);
     for (NSUInteger i=0;i<4;i++) { CHECK(choose(s,h,@"integrity")); type(s,h,@"integ"); }
     [s cancel]; [s setPrivate:NO];
     RWLearning *opened=[[RWLearning alloc] initWithPath:db];
     RWSession *next=[[RWSession alloc] initWithClient:(id)h learning:opened panel:nil defaults:d];
-    type(next,h,@"integ"); CHECK([next.choices.firstObject.text isEqual:@"integration"]);
+    type(next,h,@"integ"); CHECK([next.choices.firstObject.text isEqual:@"integ"] && [next.choices[1].text isEqual:@"integration"]);
     [next cancel]; [d removePersistentDomainForName:suite];
     puts("PASS: Smart English auto-space, three verified delete/retype demotions, separator and long-word edits, case, private mode and reopened database.");
     return 0;
@@ -1053,7 +1064,7 @@ int RWEnglishBenchmark(NSString *dataDir) {
         for (NSArray *group in groups) {
             for (NSString *pair in [group subarrayWithRange:NSMakeRange(1,group.count-1)]) @autoreleasepool {
                 NSArray *parts=[pair componentsSeparatedByString:@" "];
-                NSString *token=parts[0], *target=parts[1], *first=nil;
+                NSString *token=parts[0], *target=parts[1], *first=nil, *suggestion=nil;
                 NSMutableArray *times=[NSMutableArray array];
                 for (NSUInteger run=0;run<5;run++) {
                     for (NSUInteger i=0;i<token.length;i++) {
@@ -1062,10 +1073,13 @@ int RWEnglishBenchmark(NSString *dataDir) {
                         press(s,h,key,0,0);
                         [times addObject:@((NSProcessInfo.processInfo.systemUptime-begin)*1000)];
                     }
-                    first=s.choices.firstObject.text; CHECK(first);
+                    first=s.choices.firstObject.text; CHECK([first isEqual:token]);
+                    NSArray *words=[s.choices valueForKey:@"text"];
+                    CHECK([NSSet setWithArray:words].count==words.count);
+                    suggestion=words.count>1 ? words[1] : @"";
                     [s cancel];
                 }
-                NSDictionary *out=@{@"phase":phase,@"group":group[0],@"input":token,@"target":target,@"first":first,@"ms":times};
+                NSDictionary *out=@{@"phase":phase,@"group":group[0],@"input":token,@"target":target,@"first":first,@"suggestion":suggestion,@"ms":times};
                 NSData *line=[NSJSONSerialization dataWithJSONObject:out options:0 error:nil];
                 fwrite(line.bytes,1,line.length,stdout); putchar('\n');
             }
@@ -1489,6 +1503,10 @@ int RWNativeTest(RWLearning *learning) {
     for (NSString *c in @[@"a",@"p",@"p",@"l",@"e"]) CHECK(sendKey(c,0));
     CHECK(sendKey(@" ",49) && [editor.string isEqual:@"helloapple "] && !editor.hasMarkedText);
     CHECK(sendKey(@",",43) && [editor.string isEqual:@"helloapple,"]);
+    for (NSString *c in @[@"t",@"e",@"h"]) CHECK(sendKey(c,0));
+    CHECK([session.choices.firstObject.text isEqual:@"teh"] && panel.isVisible);
+    CHECK(sendKey(@" ",49) && [editor.string isEqual:@"helloapple,teh "] && !editor.hasMarkedText);
+    puts("PASS: native Smart English preserves literal spelling and automatic space.");
     flags(session,59,NSEventModifierFlagControl); flags(session,60,RWDirectTap);
     flags(session,59,NSEventModifierFlagShift); flags(session,60,0);
     CHECK(session.mode==RWEnglishDirect && !sendKey(@"a",0) && !editor.hasMarkedText);

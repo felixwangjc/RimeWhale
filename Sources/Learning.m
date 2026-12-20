@@ -205,10 +205,11 @@ static BOOL pairWord(NSString *word, NSInteger script) {
         sqlite3_exec(_db,"ROLLBACK",NULL,NULL,NULL);
 }
 - (NSArray<RWCandidate *> *)rankEnglish:(NSArray<RWCandidate *> *)items token:(NSString *)token expansion:(NSString *)expansion {
-    if (!items.count) return items;
+    // Query learned alternatives even when the dictionary returned none.
+    // The session inserts the verbatim spelling after all suggestion ranking.
     NSString *code=token.lowercaseString;
     NSMutableArray<RWCandidate *> *choices=items.mutableCopy;
-    NSMutableArray *words=[NSMutableArray arrayWithCapacity:items.count];
+    NSMutableArray *words=[NSMutableArray arrayWithObject:code];
     for (RWCandidate *item in items) [words addObject:item.text.lowercaseString];
     // Bring back personal completions beyond the static prefix list, after repeated use.
     sqlite3_stmt *prefix=NULL;
@@ -259,10 +260,7 @@ static BOOL pairWord(NSString *word, NSInteger script) {
         double shared=token.length<3 ? 0 : MAX(-1.2,MIN(1.2,0.4*other[word].doubleValue));
         double priority=local+shared;
         item.habitual=priority>=1.4; item.disfavored=local<0;
-        if ([item.text isEqual:first]) {
-            // Preserve complete words against preferences learned for other spellings.
-            priority += [word isEqual:code] ? 1.4 : 0.9;
-        }
+        if ([item.text isEqual:first]) priority+=0.9;
         if ([item.text isEqual:expansion]) priority+=20;
         priorityByText[item.text]=@(priority);
     }
