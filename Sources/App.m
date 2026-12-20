@@ -380,6 +380,17 @@ int main(int argc, const char **argv) {
             [list close];
             return success ? 0 : 2;
         }
+        if (argc==2 && !strcmp(argv[1],"--refresh-current")) {
+            // After an in-place upgrade, reconnect only an already selected
+            // Whale source. Never change the user's active keyboard layout.
+            TISInputSourceRef current=TISCopyCurrentKeyboardInputSource();
+            if (!current) return 0;
+            NSString *source=(__bridge NSString *)TISGetInputSourceProperty(current,kTISPropertyInputSourceID);
+            NSString *mode=[NSBundle.mainBundle.bundleIdentifier stringByAppendingString:@".Bilingual"];
+            OSStatus status=[source isEqual:mode] ? TISSelectInputSource(current) : noErr;
+            CFRelease(current);
+            return status==noErr ? 0 : 1;
+        }
         if (argc==2 && !strcmp(argv[1],"--register")) {
             OSStatus s=TISRegisterInputSource((__bridge CFURLRef)NSBundle.mainBundle.bundleURL);
             if (s) { fprintf(stderr,"TISRegisterInputSource: %d\n",(int)s); return 1; }

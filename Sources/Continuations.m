@@ -23,6 +23,26 @@ static NSArray<NSString *> *lookup(NSString *prefix) {
     return words;
 }
 
+static NSArray<NSString *> *convertWords(NSArray<NSString *> *words, BOOL traditional) {
+    if (!traditional || !words.count) return words;
+    NSString *converted=[[words componentsJoinedByString:@" "] stringByApplyingTransform:@"Simplified-Traditional" reverse:NO];
+    return [converted componentsSeparatedByString:@" "] ?: words;
+}
+
+NSArray<NSString *> *RWFrostCandidates(NSString *code, BOOL traditional) {
+    if (code.length<3 || code.length>48) return @[];
+    BOOL initials=code.length<=8;
+    for (NSUInteger i=0;i<code.length;i++) {
+        unichar c=[code characterAtIndex:i];
+        if (c<'a' || c>'z') return @[];
+        // Avoid interpreting an ordinary syllable such as shi as three initials.
+        if (i && (c=='a' || c=='e' || c=='i' || c=='o' || c=='u' || c=='v')) initials=NO;
+    }
+    NSArray *words=lookup([@"@" stringByAppendingString:code]);
+    if (!words.count && initials) words=lookup([@"#" stringByAppendingString:code]);
+    return convertWords(words,traditional);
+}
+
 NSArray<NSString *> *RWContinuations(NSString *context, NSString *cue, BOOL traditional,
                                       BOOL english, NSDictionary<NSString *, NSNumber *> *history,
                                       NSUInteger limit) {
@@ -42,11 +62,7 @@ NSArray<NSString *> *RWContinuations(NSString *context, NSString *cue, BOOL trad
         // just the last character of a longer commit.
         for (NSUInteger n=tail.length;n>=MIN(cue.length,2);n--) {
             NSArray *words=lookup([tail substringFromIndex:tail.length-n]);
-            if (traditional && words.count) {
-                NSString *converted=[[words componentsJoinedByString:@" "] stringByApplyingTransform:@"Simplified-Traditional" reverse:NO];
-                words=[converted componentsSeparatedByString:@" "];
-            }
-            [pool addObjectsFromArray:words];
+            [pool addObjectsFromArray:convertWords(words,traditional)];
             if (pool.count>=limit) break;
         }
         [pool addObjectsFromArray:traditional ? @[@"的",@"了",@"是",@"嗎",@"和",@"在",@"也",@"吧",@"呢"] :

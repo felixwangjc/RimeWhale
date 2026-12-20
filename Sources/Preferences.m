@@ -59,9 +59,12 @@ static NSString *packTitle(void) {
 
 @interface RWModelMenuAction : NSObject
 @property(weak) NSAlert *settings;
-@property(weak) NSButton *packs, *hybrid;
+@property(weak) NSButton *packs, *hybrid, *digits;
 @end
 @implementation RWModelMenuAction
+- (void)updateDigits:(NSButton *)follow {
+    self.digits.enabled=follow.state==NSControlStateValueOn;
+}
 - (void)removeModel:(id)sender {
     NSAlert *panel=[NSAlert new];
     panel.messageText=@"删除本地模型";
@@ -209,6 +212,7 @@ static BOOL enabledByDefault(NSUserDefaults *defaults, NSString *key) {
     return ![defaults objectForKey:key] || [defaults boolForKey:key];
 }
 BOOL RWHabitsEnabled(NSUserDefaults *defaults) { return enabledByDefault(defaults,@"predictHabits"); }
+BOOL RWContinuationDigitsEnabled(NSUserDefaults *defaults) { return enabledByDefault(defaults,@"continuationDigits"); }
 BOOL RWContinuationsEnabled(NSUserDefaults *defaults) { return enabledByDefault(defaults,@"continuations"); }
 BOOL RWSentenceSuggestionsEnabled(NSUserDefaults *defaults) { return enabledByDefault(defaults,@"autoSentence"); }
 BOOL RWAutoEnglish(NSUserDefaults *defaults) { return enabledByDefault(defaults,@"autoEnglish"); }
@@ -285,11 +289,17 @@ void RWShowPreferences(void) {
     automatic.frame=NSMakeRect(0,294,194,23); automatic.state=RWAutoEnglish(d); [view addSubview:automatic];
     NSButton *follow=[NSButton checkboxWithTitle:@"上屏后连续联想" target:nil action:NULL];
     follow.frame=NSMakeRect(200,294,140,23); follow.state=RWContinuationsEnabled(d); [view addSubview:follow];
-    follow.toolTip=@"Tab 采纳首条，⌥ 加数字或点选其他候选，Esc 收起。仅在本机联想。";
+    follow.toolTip=@"关闭后，中英文上屏均不再弹出后续候选。Tab 采纳首条，Esc 收起。";
+    NSButton *digits=[NSButton checkboxWithTitle:@"中文联想数字选词" target:nil action:NULL];
+    digits.frame=NSMakeRect(200,263,140,23); digits.state=RWContinuationDigitsEnabled(d); [view addSubview:digits];
+    digits.toolTip=@"中文联想时按 1–9 选词。要输入数字可先按 Esc。关闭后仍可按 ⌥ 加数字选词。";
+    downloads.digits=digits;
+    follow.target=downloads; follow.action=@selector(updateDigits:);
+    [downloads updateDigits:follow];
     NSButton *sentence=[NSButton checkboxWithTitle:@"长拼音自动建议整句" target:nil action:NULL];
     sentence.toolTip=@"长拼音候选不完整时自动建议整句";
     NSButton *habits=[NSButton checkboxWithTitle:@"按日常搭配预判" target:nil action:NULL];
-    habits.frame=NSMakeRect(200,263,140,23); habits.state=RWHabitsEnabled(d); [view addSubview:habits];
+    habits.frame=NSMakeRect(200,86,140,23); habits.state=RWHabitsEnabled(d); [view addSubview:habits];
     habits.toolTip=@"从连续确认并保留的短词学习。相同搭配重复后，用于联想和输入时的候选排序。仅保存在本机。";
     sentence.frame=NSMakeRect(0,263,194,23); sentence.state=RWSentenceSuggestionsEnabled(d); [view addSubview:sentence];
     NSPopUpButton *size=popup(view,@"每页候选数",@[@"3",@"4",@"5",@"6",@"7",@"8",@"9"],RWCandidatesPerPage(d)-3,228);
@@ -302,7 +312,7 @@ void RWShowPreferences(void) {
     NSInteger currentPunct=[d integerForKey:@"punctuationMode"];
     NSPopUpButton *style=popup(view,@"标点模式",@[@"随输入语言",@"中文标点",@"英文标点"],currentPunct>=0 && currentPunct<=2 ? currentPunct : 0,113);
     NSButton *fuzzy=[NSButton checkboxWithTitle:@"自动补充模糊拼音候选" target:nil action:NULL];
-    fuzzy.frame=NSMakeRect(0,86,335,23); fuzzy.state=RWFuzzyEnabled(d); [view addSubview:fuzzy];
+    fuzzy.frame=NSMakeRect(0,86,194,23); fuzzy.state=RWFuzzyEnabled(d); [view addSubview:fuzzy];
     NSButton *promote=[NSButton checkboxWithTitle:@"Jev 高置信度时自动升为首选" target:nil action:NULL];
     promote.frame=NSMakeRect(0,59,335,23); promote.state=RWJevAutoFirst(d); [view addSubview:promote];
     NSButton *native=[NSButton checkboxWithTitle:@"PG200 或 Nova 优势明显时自动升为首选" target:nil action:NULL];
@@ -322,6 +332,7 @@ void RWShowPreferences(void) {
     [d setBool:stats.state==NSControlStateValueOn forKey:RWModelStatsEnabled];
     [d setBool:automatic.state==NSControlStateValueOn forKey:@"autoEnglish"];
     [d setBool:habits.state==NSControlStateValueOn forKey:@"predictHabits"];
+    [d setBool:digits.state==NSControlStateValueOn forKey:@"continuationDigits"];
     [d setBool:follow.state==NSControlStateValueOn forKey:@"continuations"];
     [d setBool:sentence.state==NSControlStateValueOn forKey:@"autoSentence"];
     [d setInteger:size.indexOfSelectedItem+3 forKey:@"candidatesPerPage"];

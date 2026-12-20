@@ -1,6 +1,7 @@
 // Exercises the same composition/event handler that InputMethodKit calls.
 // The host implements marked text, UTF-16 ranges and normal backspace delivery.
 #import "Session.h"
+#import "Continuations.h"
 #import "ModelRouter.h"
 #import "English.h"
 #import "Preferences.h"
@@ -143,10 +144,33 @@ static int continuationTests(NSString *dir) {
     CHECK([learn continuationScores:@"你好" script:0][@"吗"].doubleValue<0 && ![p.rows containsObject:@"吗"]);
     type(s,h,@"zidong"); CHECK([s.choices.firstObject.text isEqual:@"自动"]);
     CHECK(press(s,h,@" ",49,0) && [h.document hasSuffix:@"你好自动"]);
+    CHECK(RWContinuationDigitsEnabled(d));
+    CHECK(press(s,h,@"2",19,0) && [h.document hasSuffix:@"自动化"] && p.rows.count);
+    NSString *next=p.rows[0];
+    CHECK(press(s,h,@"1",83,NSEventModifierFlagNumericPad) && [h.document hasSuffix:next] && p.rows.count);
+    CHECK(press(s,h,@"",53,0) && !press(s,h,@"1",18,0) && [h.document hasSuffix:@"1"]);
+    type(s,h,@"jintian"); CHECK(press(s,h,@" ",49,0));
+    CHECK(!press(s,h,@"9",25,0) && [h.document hasSuffix:@"今天9"] && !p.rows);
+    type(s,h,@"jintian"); CHECK(press(s,h,@" ",49,0));
+    CHECK(!press(s,h,@"0",29,0) && [h.document hasSuffix:@"今天0"] && !p.rows);
+    [d setInteger:9 forKey:@"candidatesPerPage"];
+    type(s,h,@"mingtian"); CHECK(press(s,h,@" ",49,0) && p.rows.count==9);
+    NSString *ninth=p.rows.lastObject;
+    CHECK(press(s,h,@"9",25,0) && [h.document hasSuffix:ninth]);
+    [d setInteger:5 forKey:@"candidatesPerPage"];
+    [d setBool:NO forKey:@"continuationDigits"];
+    type(s,h,@"zidong"); CHECK(press(s,h,@" ",49,0) && p.rows.count);
     CHECK(!press(s,h,@"1",18,0) && [h.document hasSuffix:@"自动1"] && !p.rows);
+    type(s,h,@"jintian"); CHECK(press(s,h,@" ",49,0));
+    CHECK(press(s,h,@"2",19,NSEventModifierFlagOption) && [h.document hasSuffix:@"今天晚上"]);
+    [d setBool:YES forKey:@"continuationDigits"];
+    type(s,h,@"jintian"); CHECK(press(s,h,@" ",49,0));
+    h.selectedRange=NSMakeRange(0,0);
+    CHECK(!press(s,h,@"2",19,0) && [h.document hasPrefix:@"2"] && !p.rows);
+    h.selectedRange=NSMakeRange(h.document.length,0);
     [s setTraditional:YES]; type(s,h,@"jintian"); CHECK(press(s,h,@" ",49,0));
     CHECK([p.rows.firstObject isEqual:@"天氣"]);
-    CHECK(press(s,h,@"",48,0) && [h.document hasSuffix:@"今天天氣"]);
+    CHECK(press(s,h,@"1",18,0) && [h.document hasSuffix:@"今天天氣"]);
     NSString *before=h.document.copy;
     h.selectedRange=NSMakeRange(0,0); p.selectRow(0,NO); CHECK([h.document isEqual:before] && !p.rows);
     h.selectedRange=NSMakeRange(h.document.length,0);
@@ -156,6 +180,8 @@ static int continuationTests(NSString *dir) {
     CHECK(press(s,h,@"!",18,NSEventModifierFlagShift) && [h.document hasSuffix:@"hello world!"]);
     type(s,h,@"hello"); CHECK(press(s,h,@" ",49,0));
     CHECK(!press(s,h,@" ",49,0) && [h.document hasSuffix:@"hello  "] && !p.rows);
+    type(s,h,@"hello"); CHECK(press(s,h,@" ",49,0));
+    CHECK(!press(s,h,@"2",19,0) && [h.document hasSuffix:@"hello 2"] && !p.rows);
     [s setMode:RWAuto]; type(s,h,@"nihao"); CHECK(press(s,h,@" ",49,0));
     before=h.document.copy; [s leave]; CHECK(!p.rows && [before isEqual:h.document]);
     type(s,h,@"jintian"); [s commitComposition]; CHECK(!p.rows);
@@ -163,10 +189,30 @@ static int continuationTests(NSString *dir) {
     [s setPrivate:YES]; type(s,h,@"jintian"); CHECK(press(s,h,@" ",49,0) && !p.rows);
     [s setPrivate:NO]; [d setBool:NO forKey:@"continuations"];
     type(s,h,@"jintian"); CHECK(press(s,h,@" ",49,0) && !p.rows);
+    CHECK(!press(s,h,@"2",19,0) && [h.document hasSuffix:@"今天2"]);
+    type(s,h,@"nihao"); NSString *second=s.choices[1].text;
+    CHECK(press(s,h,@"2",19,0) && [h.document hasSuffix:second] && !p.rows);
     [d setBool:YES forKey:@"continuations"]; [s setMode:RWEnglishDirect];
     type(s,h,@"hello"); CHECK(!p.rows && [h.document hasSuffix:@"hello"]);
     [s leave]; [d removePersistentDomainForName:suite];
-    puts("PASS: chained continuations, context, Tab, click, Option-digit, Esc, learning and deletion, typing, script, privacy and stale caret.");
+    puts("PASS: chained continuations, digits, keypad, switches, Tab, click, Option-digit, Esc, English, privacy and stale caret.");
+    return 0;
+}
+
+static int frostTests(void) {
+    for (NSArray *pair in @[@[@"快递",@"到了"],@[@"调试",@"代码"],@[@"需求",@"变更"],
+                             @[@"订单",@"状态"],@[@"退货",@"退款"],@[@"会议",@"纪要"]]) {
+        NSArray *words=RWContinuations(pair[0],pair[0],NO,NO,@{},9);
+        CHECK([words.firstObject isEqual:pair[1]] && [NSSet setWithArray:words].count==words.count);
+    }
+    CHECK(![RWContinuations(@"会议",@"会议",NO,NO,@{},9) containsObject:@"纪"]);
+    CHECK([RWContinuations(@"快递",@"快递",NO,NO,@{@"包裹":@2},5).firstObject isEqual:@"包裹"]);
+    CHECK(![RWContinuations(@"快递",@"快递",NO,NO,@{@"到了":@(-1)},5) containsObject:@"到了"]);
+    CHECK([RWFrostCandidates(@"slzw",NO) containsObject:@"熟练掌握"]);
+    CHECK([RWFrostCandidates(@"shulianzhangwo",NO) containsObject:@"熟练掌握"]);
+    CHECK([RWFrostCandidates(@"esnx",YES) containsObject:@"耳熟能詳"]);
+    CHECK(!RWFrostCandidates(@"shi",NO).count && !RWFrostCandidates(@"SLZW",NO).count);
+    puts("PASS: Frost readings, initials, traditional, conversation ranking and user overrides.");
     return 0;
 }
 
@@ -961,6 +1007,7 @@ int RWTests(NSString *dataDir) {
     if (!result) result=shiftTests();
     if (!result) result=glossTests();
     if (!result) result=continuationTests(dir);
+    if (!result) result=frostTests();
     if (!result) result=habitTests(dir);
     if (!result) result=sessionTests(dir);
     if (!result) result=adaptiveTests(dir);
@@ -1391,7 +1438,11 @@ int RWNativeTest(RWLearning *learning) {
     CHECK(continued); [continued performClick:nil];
     CHECK([editor.string hasSuffix:@"今天天气很好"] && !editor.hasMarkedText && panel.isVisible);
     CHECK(sendKey(@"",53) && !panel.isVisible && [editor.string hasSuffix:@"今天天气很好"]);
-    puts("PASS: native continuation persists, Tab and click chain, Esc preserves committed text.");
+    for (NSString *c in @[@"k",@"u",@"a",@"i",@"d",@"i"]) CHECK(sendKey(c,0));
+    CHECK(sendKey(@" ",49) && [editor.string hasSuffix:@"快递"] && panel.isVisible);
+    CHECK(sendKey(@"2",19) && [editor.string hasSuffix:@"快递小哥"] && panel.isVisible);
+    CHECK(sendKey(@"",53) && !panel.isVisible);
+    puts("PASS: native continuation persists, Tab, click and number selection, Esc preserves committed text.");
     editor.suppressCaret=YES;
     NSEvent *next=[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
                               windowNumber:0 context:nil characters:@"n" charactersIgnoringModifiers:@"n" isARepeat:NO keyCode:45];

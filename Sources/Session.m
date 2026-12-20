@@ -423,19 +423,35 @@ static BOOL englishText(RWCandidate *item) {
         return;
     }
     NSMutableArray<RWCandidate *> *items=[_engine choices].mutableCopy ?: [NSMutableArray array];
+    BOOL preferEnglish=!_partial && RWPreferEnglish(_typed,_englishBoost);
+    BOOL englishFirst=preferEnglish && _mode==RWAuto && RWAutoEnglish(_defaults);
     if (!_partial) {
-        if (RWFuzzyEnabled(_defaults) && !RWPreferEnglish(_typed,_englishBoost)) {
-            NSArray *matches=[self fuzzyChoicesExcluding:items];
-            [items insertObjects:matches atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(MIN(9,items.count),matches.count)]];
-        }
         if ([_typed isEqualToString:@"zidong"]) {
             NSString *word=_traditional ? @"自動" : @"自动";
             NSUInteger index=[[items valueForKey:@"text"] indexOfObject:word];
             if (index==NSNotFound) [items insertObject:[RWCandidate word:word index:-2] atIndex:0];
             else if (index>0) { RWCandidate *item=items[index]; [items removeObjectAtIndex:index]; [items insertObject:item atIndex:0]; }
         }
+        // Keep the decoder's first choice and any personal ranking. A direct
+        // Frost match consumes the whole spelling, even if Rime only has prefixes.
+        if (!englishFirst) {
+            NSArray *extras=RWFrostCandidates(_typed,_traditional);
+            if (extras.count) {
+                NSMutableSet *seen=[NSMutableSet setWithArray:[items valueForKey:@"text"]];
+                NSUInteger position=MIN(2,items.count);
+                for (NSString *word in extras) {
+                    if ([seen containsObject:word]) continue;
+                    [seen addObject:word];
+                    [items insertObject:[RWCandidate word:word index:-2] atIndex:position++];
+                    if (position>=4) break;
+                }
+            }
+        }
+        if (RWFuzzyEnabled(_defaults) && !preferEnglish) {
+            NSArray *matches=[self fuzzyChoicesExcluding:items];
+            [items insertObjects:matches atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(MIN(9,items.count),matches.count)]];
+        }
         RWCandidate *literal=[RWCandidate word:_typed index:-1]; literal.english=YES;
-        BOOL englishFirst=_mode==RWAuto && RWAutoEnglish(_defaults) && RWPreferEnglish(_typed,_englishBoost);
         [items insertObject:literal atIndex:englishFirst ? 0 : MIN(4,items.count)];
         NSString *form=RWCanonicalEnglish(_typed);
         if (form && ![[items valueForKey:@"text"] containsObject:form]) {
@@ -449,7 +465,7 @@ static BOOL englishText(RWCandidate *item) {
             [items insertObject:[RWCandidate word:mixed index:-2] atIndex:0];
         }
     }
-    _chineseRanking=!_partial && !(_mode==RWAuto && RWAutoEnglish(_defaults) && RWPreferEnglish(_typed,_englishBoost));
+    _chineseRanking=!_partial && !englishFirst;
     if (!_privateMode && !_partial && _learning) _choices=[_learning rank:items code:_typed script:_traditional cue:_cue];
     else _choices=items;
     if (_chineseRanking) {
@@ -738,8 +754,10 @@ static BOOL englishText(RWCandidate *item) {
     for (NSString *item in words) [details addObject:english ? RWEnglishGloss(item) : @""];
     [self updateInsertionCaret];
     __weak RWSession *weakSelf=self;
+    NSString *hint=!english && RWContinuationDigitsEnabled(_defaults) ?
+        @"联想   数字选词 · Tab 首选 · Esc 收起" : @"联想   Tab 首选 · ⌥数字 · Esc 收起";
     [_panel show:words details:details translations:[NSIndexSet indexSet] highlight:0
-            info:@"联想   Tab 首选 · ⌥数字 · Esc 收起" caret:validCaret(_lastCaret) ? _lastCaret : NSZeroRect
+            info:hint caret:validCaret(_lastCaret) ? _lastCaret : NSZeroRect
             click:^(NSUInteger row, BOOL translate) {
         RWSession *s=weakSelf;
         if (s && s->_continuations==words) [s acceptContinuation:row];
@@ -1066,12 +1084,16 @@ static BOOL englishText(RWCandidate *item) {
         NSEventModifierFlags modifiers=event.modifierFlags & (NSEventModifierFlagShift|NSEventModifierFlagOption|NSEventModifierFlagControl|NSEventModifierFlagCommand);
         if (!modifiers && event.keyCode==53) { [self dismissContinuations]; return YES; }
         if (!modifiers && event.keyCode==48) return event.isARepeat || [self acceptContinuation:0];
-        if (modifiers==NSEventModifierFlagOption) {
-            NSInteger digit=event.charactersIgnoringModifiers.integerValue;
-            if (digit>0 && digit<=(NSInteger)_continuations.count)
-                return event.isARepeat || [self acceptContinuation:(NSUInteger)digit-1];
+        if (modifiers==NSEventModifierFlagOption ||
+            (!modifiers && _mode==RWAuto && RWContinuationDigitsEnabled(_defaults))) {
+            NSString *key=event.charactersIgnoringModifiers;
+            unichar digit=key.length==1 ? [key characterAtIndex:0] : 0;
+            if (digit>='1' && digit<='9' && (NSUInteger)(digit-'1')<_continuations.count) {
+                if (event.isARepeat) return YES;
+                if ([self acceptContinuation:digit-'1']) return YES;
+            }
         }
-        // Let normal text, digits, backspace and punctuation keep their usual behavior.
+        // A stale anchor or an unused number must follow normal text handling.
         [self dismissContinuations];
     }
     BOOL followsSpace=_smartSpace; _smartSpace=NO;

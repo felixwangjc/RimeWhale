@@ -89,6 +89,7 @@ if "$executable" --register; then
             exit 3
         fi
         /usr/bin/open -g "$target"
+        "$executable" --refresh-current || echo "如未出现候选窗，请重新选择鲸输入法。" >&2
     fi
     # TextInputMenuAgent retains old InfoPlist.strings after an in-place upgrade.
     if "$refresh_labels"; then /usr/bin/pkill -TERM -u "$UID" -x TextInputMenuAgent || true; fi

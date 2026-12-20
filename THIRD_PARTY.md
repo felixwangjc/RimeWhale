@@ -6,6 +6,8 @@
 | --- | --- | --- |
 | librime、librime-octagram | 拼音解码、词典、统计语言模型。动态库取自本机 Squirrel 安装包，C 接口头文件对应 librime 1.16.0 | [librime](https://github.com/rime/librime)、[octagram](https://github.com/lotem/librime-octagram)、[Squirrel](https://github.com/rime/squirrel) |
 | 雾凇拼音 | 编译后的词典和拼音索引，从 8105 字表提取合法拼音音节，从基础词库生成本地联想索引 | [rime-ice](https://github.com/iDvel/rime-ice) |
+| 白霜词库 | 以简体基础和扩展词表补充全拼、简拼和后续词 | [rime-frost](https://github.com/gaboolic/rime-frost/tree/f0f40f031ab9d1d3feff8c6dedfe9de6e1168098/cn_dicts) |
+| Lokey Frost Pack | 中文对话搭配统计 | [lokey-frost-pack](https://github.com/Kianuni/lokey-frost-pack/tree/79184faa14edd4df25b5beb8cfeb70929dd02223/data) |
 | 万象语法模型 | 本地整句组词，按需下载 `wanxiang-lts-zh-hans.gram`，模型文件内容沿用上游 | [RIME-LMDG](https://github.com/amzxyz/RIME-LMDG/tree/wanxiang) |
 | OpenCC | 简体转通用繁体的配置和字词数据 | [OpenCC](https://github.com/BYVoid/OpenCC) |
 | llama.cpp b11632 | 随应用静态链接的 CPU 推理核心 | [llama.cpp](https://github.com/ggml-org/llama.cpp/tree/b11632) |
@@ -22,3 +24,9 @@
 按需下载的 Nova v1 本地 GPT-2 权重来自 nova-ime/nova-model，许可证为 GPL-3.0。鲸输入法用既有 llama.cpp 推理后端读取模型内置的字符词表，计算候选续句的逐字对数概率，并结合原排序与个人词频保护。为适配后端，生成下载文件时从 GGUF 移除了独立的实体和分词分类头，保留语言模型原始张量。构建脚本、转换器和许可文本随应用放在 `Contents/Resources/Licenses`。[原模型及校验值](https://github.com/nova-ime/nova-model/releases/tag/v1) · [模型说明与许可](https://github.com/nova-ime/nova-model)
 
 智能英文使用 HallelujahIM 的离线 SQLite 词典（含词频、释义、音标和拼音反查表）、近音词索引与 Phonex 编码脚本。资源取自本机 Hallelujah 安装包，以原文件随包提供。项目采用 GPL-3.0，许可全文见 nova-model-GPL-3.0.txt。编码脚本源自 Talisman，采用 MIT 许可，见 Hallelujah-phonex.txt。 [HallelujahIM](https://github.com/dongyuwei/hallelujahIM) · [Talisman](https://github.com/Yomguithereal/talisman)
+
+## 中文补充词表与会话搭配
+
+[鲸输入法源代码](https://github.com/felixwangjc/RimeWhale) 中的 `Vendor/Frost` 保存上述固定版本的 `base.dict.yaml`、`ext.dict.yaml`、`conversational-bigrams.tsv` 和 `conversational-assoc-v2.tsv` 的无损 gzip 副本。白霜词库和 Lokey 项目使用 GPL-3.0，全文见 nova-model-GPL-3.0.txt。上游来源及许可说明见 Lokey-THIRD_PARTY_NOTICES.txt，适用本版的条目为第 1 和第 4 节。
+
+搭配表包含来自 UD Chinese GSDSimp v2.16 的统计数据。感谢 Peng Qi、Koichi Yasuoka 和中文 Google Universal Dependency Treebank 的贡献者。详见 Lokey-UD-Chinese-GSDSimp.txt。鲸输入法用 `scripts/index-continuations.py` 对搭配做过滤、去重和排序，搭配改编数据沿用 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)。本版没有打包 Lokey 客户端、编译器或其整包语法模型。

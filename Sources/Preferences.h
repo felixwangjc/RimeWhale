@@ -2,6 +2,7 @@
 
 NSUInteger RWCandidatesPerPage(NSUserDefaults *defaults);
 BOOL RWHabitsEnabled(NSUserDefaults *defaults);
+BOOL RWContinuationDigitsEnabled(NSUserDefaults *defaults);
 BOOL RWContinuationsEnabled(NSUserDefaults *defaults);
 BOOL RWSentenceSuggestionsEnabled(NSUserDefaults *defaults);
 BOOL RWAutoEnglish(NSUserDefaults *defaults);
