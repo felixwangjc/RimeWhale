@@ -308,8 +308,11 @@ static int sessionTests(NSString *dir) {
     type(s,host,@"hell"); CHECK([s.choices.firstObject.text isEqual:@"hell"]);
     CHECK(choose(s,host,@"hello") && [host.document hasSuffix:@"hello "]);
     type(s,host,@"Hello"); press(s,host,@" ",49,0); CHECK([host.document hasSuffix:@"hello Hello "]);
-    type(s,host,@"brb"); CHECK(press(s,host,@"\r",36,0) && [host.document hasSuffix:@"brb "]);
-    type(s,host,@"brb"); CHECK(press(s,host,@"",48,0) && [host.document hasSuffix:@"brb brb "]);
+    type(s,host,@"brb"); CHECK(press(s,host,@"\r",36,0) && [host.document hasSuffix:@"brb"]);
+    type(s,host,@"brb"); CHECK(press(s,host,@"",48,0) && [host.document hasSuffix:@"brbbrb "]);
+    type(s,host,@"brb"); CHECK(press(s,host,@"",125,0));
+    CHECK(press(s,host,@"\003",76,NSEventModifierFlagNumericPad) && [host.document hasSuffix:@"be right back"]);
+    CHECK(!press(s,host,@"\r",36,0) && [host.document hasSuffix:@"be right back\r"]);
     type(s,host,@"brb"); CHECK(press(s,host,@"2",19,0) && [host.document hasSuffix:@"be right back "]);
     type(s,host,@"Conectivity"); CHECK(press(s,host,@" ",49,0) && [host.document hasSuffix:@"Conectivity "]);
     type(s,host,@"iPhonE"); CHECK(press(s,host,@"1",18,0) && [host.document hasSuffix:@"iPhonE "]);
@@ -1506,7 +1509,9 @@ int RWNativeTest(RWLearning *learning) {
     for (NSString *c in @[@"t",@"e",@"h"]) CHECK(sendKey(c,0));
     CHECK([session.choices.firstObject.text isEqual:@"teh"] && panel.isVisible);
     CHECK(sendKey(@" ",49) && [editor.string isEqual:@"helloapple,teh "] && !editor.hasMarkedText);
-    puts("PASS: native Smart English preserves literal spelling and automatic space.");
+    for (NSString *c in @[@"t",@"e",@"h"]) CHECK(sendKey(c,0));
+    CHECK(sendKey(@"\r",36) && [editor.string isEqual:@"helloapple,teh teh"] && !editor.hasMarkedText && !panel.isVisible);
+    puts("PASS: native Smart English preserves literal spelling, Space adds a separator and Return does not.");
     flags(session,59,NSEventModifierFlagControl); flags(session,60,RWDirectTap);
     flags(session,59,NSEventModifierFlagShift); flags(session,60,0);
     CHECK(session.mode==RWEnglishDirect && !sendKey(@"a",0) && !editor.hasMarkedText);

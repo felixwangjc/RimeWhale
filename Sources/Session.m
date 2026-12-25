@@ -11,7 +11,7 @@
 #import "PG200.h"
 #import <Carbon/Carbon.h>
 
-typedef NS_ENUM(NSUInteger, RWSelection) { RWAutomatic, RWDeliberate, RWRaw, RWImplicit, RWContinuation };
+typedef NS_ENUM(NSUInteger, RWSelection) { RWAutomatic, RWDeliberate, RWEnglishReturn, RWRaw, RWImplicit, RWContinuation };
 
 NSString *RWModeName(RWMode mode) {
     switch (mode) {
@@ -787,10 +787,10 @@ static BOOL englishText(RWCandidate *item) {
     NSString *code=continuation ? RWContinuationCode : _typed;
     BOOL assembled=_partial;
     BOOL generated=!_translation && [_generatedChoice.text isEqual:word];
-    // Append only on candidate confirmation. Raw commits (e.g. focus loss)
-    // and the learning/repair identity of the word never include a separator.
+    // Return confirms the highlighted English choice without a separator.
+    BOOL deliberate=selection==RWDeliberate || selection==RWEnglishReturn;
     unichar last=[word characterAtIndex:word.length-1];
-    BOOL addSpace=_mode==RWEnglish && english && selection!=RWRaw &&
+    BOOL addSpace=_mode==RWEnglish && english && selection!=RWRaw && selection!=RWEnglishReturn &&
         ((last>='a' && last<='z') || (last>='A' && last<='Z'));
     NSString *output=addSpace ? [word stringByAppendingString:@" "] : word;
     RWRepair *repair=_replacement;
@@ -814,7 +814,7 @@ static BOOL englishText(RWCandidate *item) {
         _context=updated.length>48 ? [updated substringWithRange:[updated rangeOfComposedCharacterSequencesForRange:NSMakeRange(updated.length-48,48)]] : updated;
         BOOL correctedLiteral=_mode==RWEnglish && verifiedRepair && RWEnglishWord(word);
         if ((selection!=RWRaw || correctedLiteral) && (_mode==RWEnglish || !english || RWEnglishWord(word))) {
-            [_learning accept:word code:code script:_mode==RWEnglish ? RWEnglishLearningScope : _traditional cue:_cue explicit:(selection==RWDeliberate || continuation) generated:generated oldWord:verifiedRepair ? repair.word : nil oldCode:verifiedRepair ? repair.code : nil deletionDebit:verifiedRepair ? repair.deletionDebit : 0];
+            [_learning accept:word code:code script:_mode==RWEnglish ? RWEnglishLearningScope : _traditional cue:_cue explicit:(deliberate || continuation) generated:generated oldWord:verifiedRepair ? repair.word : nil oldCode:verifiedRepair ? repair.code : nil deletionDebit:verifiedRepair ? repair.deletionDebit : 0];
             if (start!=NSNotFound && NSEqualRanges(after,NSMakeRange(start+output.length,0))) {
                 if (!english && (assembled || generated))
                     [self trackWord:word code:code start:start];
@@ -826,7 +826,7 @@ static BOOL englishText(RWCandidate *item) {
                                code:[previous.code stringByAppendingString:code] start:previous.remainingRange.location];
                 _recent=[[RWRepair alloc] initWithWord:word code:code start:start];
                 _recent.cue=_cue;
-                if ((selection==RWAutomatic || selection==RWDeliberate) && !generated && !assembled)
+                if ((selection==RWAutomatic || deliberate) && !generated && !assembled)
                     [self learnPairEndingAt:_recent previous:previous english:english];
                 if (_recent) {
                     // Inserting into an earlier position invalidates later offsets.
@@ -1174,7 +1174,10 @@ static BOOL englishText(RWCandidate *item) {
         }
         NSUInteger pageSize=RWCandidatesPerPage(_defaults);
         if (key==53) { [self cancel]; return YES; }
-        if (_mode==RWEnglish && (key==36 || key==76 || key==48)) { [self pick:_focus selection:RWDeliberate]; return YES; }
+        if (_mode==RWEnglish && (key==36 || key==76 || key==48)) {
+            [self pick:_focus selection:key==48 ? RWDeliberate : RWEnglishReturn];
+            return YES;
+        }
         if (key==36 || key==76) { [self commitText:_typed english:YES selection:RWRaw]; return YES; }
         if (key==49) { [self pick:_focus selection:_focus ? RWDeliberate : RWAutomatic]; return YES; }
         if (key==48 && _modelIndex>=0) { [self pick:_modelIndex selection:RWDeliberate]; return YES; }
