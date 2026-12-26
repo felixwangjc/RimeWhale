@@ -421,7 +421,7 @@ static BOOL englishText(RWCandidate *item) {
             candidate.english=YES;
             [choices addObject:candidate];
         }
-        _choices=(_learning && !_privateMode) ? [_learning rankEnglish:choices token:token expansion:expansions[token.lowercaseString]] : choices.copy;
+        _choices=(token.length && _learning && !_privateMode) ? [_learning rankEnglish:choices token:token expansion:expansions[token.lowercaseString]] : choices.copy;
         if (!_englishPrefixLength) [self applyHabitScores];
         // The literal is never scored. Even a learned correction or a custom
         // expansion must require an explicit selection.
@@ -1056,10 +1056,8 @@ static BOOL englishText(RWCandidate *item) {
 }
 - (void)replaceLetters:(NSRange)range with:(NSString *)letters {
     _typed=[_typed stringByReplacingCharactersInRange:range withString:letters];
-    if (_englishPrefixLength) {
-        NSRange separator=[_typed rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@",."] options:NSBackwardsSearch];
-        _englishPrefixLength=separator.location==NSNotFound ? 0 : NSMaxRange(separator);
-    }
+    NSRange separator=[_typed rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@",.@_+-"] options:NSBackwardsSearch];
+    _englishPrefixLength=separator.location==NSNotFound ? 0 : NSMaxRange(separator);
     _lettersAfterCaret=_typed.length-range.location-letters.length;
     [_engine clear];
     if (!self.englishInput) for (NSUInteger i=0;i<_typed.length;i++) [_engine key:tolower((int)[_typed characterAtIndex:i])];
@@ -1215,6 +1213,14 @@ static BOOL englishText(RWCandidate *item) {
             NSInteger step=key==125 ? 1 : key==126 ? -1 : key==121 ? (NSInteger)pageSize : -(NSInteger)pageSize;
             _focus=(NSUInteger)MAX(0,MIN((NSInteger)_choices.count-1,(NSInteger)_focus+step));
             ++_revision; _generationStatus=nil; [_pg200 cancel]; [_nova cancel]; [_model cancel]; [_jev cancel]; _modelIndex=-1; [self display]; return YES;
+        }
+        // Keep addresses in one marked range. A number after explicit paging still selects a candidate.
+        if (!_partial && caret && _typed.length<96 && chars.length==1 && (self.englishInput || RWAutoEnglish(_defaults))) {
+            BOOL domainDigit=!pagePunctuation && !_focus && [@"0123456789" containsString:chars] && [_typed containsString:@"@"];
+            if (domainDigit || [@"@_+-" containsString:chars]) {
+                [self replaceLetters:NSMakeRange(caret,0) with:chars];
+                return YES;
+            }
         }
         if (chars.length==1 && chars.integerValue>=1 && chars.integerValue<=(NSInteger)pageSize) {
             NSUInteger i=(_focus/pageSize)*pageSize+chars.integerValue-1;

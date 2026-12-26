@@ -361,6 +361,22 @@ static int sessionTests(NSString *dir) {
     type(s,host,@"api.example.com");
     CHECK([host.document isEqual:@"api.example.com"] && [s.choices.firstObject.text isEqual:@"api.example.com"] && host.markedRange.length==15);
     CHECK(press(s,host,@" ",49,0) && [host.document isEqual:@"api.example.com"] && s.mode==RWAuto);
+    for (NSNumber *mode in @[@(RWEnglish),@(RWAuto)]) {
+        [s setMode:mode.integerValue];
+        for (NSString *address in @[@"shi@example.com",@"li.ming+qa@dev.example.org",@"foo_bar@api2.example.com",
+                                    @"shi-team.example.com",@"shi,nihao,world"]) {
+            type(s,host,address);
+            CHECK(press(s,host,@"\r",36,0) && [host.document hasSuffix:address]);
+            CHECK(s.mode==mode.integerValue);
+        }
+    }
+    type(s,host,@"shi"); CHECK(press(s,host,@"@",19,NSEventModifierFlagShift));
+    type(s,host,@"a"); CHECK(press(s,host,@"",51,0) && press(s,host,@"",51,0));
+    CHECK(!s.choices.firstObject.english && [host.document hasSuffix:@"shi"]); [s cancel];
+    type(s,host,@"shi@pro"); CHECK(s.choices.count>size);
+    NSString *domainChoice=s.choices[size].text;
+    CHECK(press(s,host,@".",47,0) && press(s,host,@"1",18,0));
+    CHECK([host.document hasSuffix:[@"shi@" stringByAppendingString:domainChoice]]);
     type(s,host,@"shi"); CHECK(!s.choices.firstObject.english); [s cancel];
     type(s,host,@"shi，nihao"); CHECK([s.choices.firstObject.text isEqual:@"shi,nihao"]);
     CHECK(press(s,host,@" ",49,0) && [host.document hasSuffix:@"shi,nihao"]);
@@ -376,6 +392,7 @@ static int sessionTests(NSString *dir) {
     CHECK([s.choices.firstObject.text isEqual:@"感觉"]); [s cancel];
     [defaults setBool:NO forKey:@"autoEnglish"];
     type(s,host,@"gan.j"); CHECK([s.choices.firstObject.text isEqual:@"感觉"]); [s cancel];
+    type(s,host,@"nihao@"); CHECK([host.document hasSuffix:@"你好@"]);
     [defaults setBool:YES forKey:@"autoEnglish"];
     puts("PASS: comma and period paging, literal English segments, chained domains, cancellation and disabled recognition.");
     [host.document setString:@""]; host.selectedRange=NSMakeRange(0,0); [s leave];
