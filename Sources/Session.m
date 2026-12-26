@@ -81,6 +81,8 @@ static BOOL englishText(RWCandidate *item) {
     NSMutableArray<RWRepair *> *_history;
     RWPendingDeletion *_pendingDeletion;
     NSString *_typed, *_context, *_cue, *_appKey;
+    NSString *_pagePunctuation;
+    NSUInteger _englishPrefixLength;
     NSArray<NSString *> *_continuations;
     NSString *_continuationCue;
     NSDictionary<NSString *,NSNumber *> *_habitScores;
@@ -136,7 +138,9 @@ static BOOL englishText(RWCandidate *item) {
     _continuations=nil; _continuationCue=nil;
     [_panel hide];
 }
+- (BOOL)englishInput { return _mode==RWEnglish || _englishPrefixLength>0; }
 - (void)reset {
+    _pagePunctuation=nil; _englishPrefixLength=0;
     _habitScores=nil;
     [self dismissContinuations];
     [self invalidateGeneration]; _automaticRoute=nil;
@@ -145,6 +149,7 @@ static BOOL englishText(RWCandidate *item) {
     [self reloadIfNeeded];
 }
 - (void)forgetContext {
+    _pagePunctuation=nil;
     _habitScores=nil;
     [self dismissContinuations];
     _lastKeyWasDigit=NO; _smartSpace=NO;
@@ -304,7 +309,7 @@ static BOOL englishText(RWCandidate *item) {
                     status,_promoted ? @" · 语境首选" : (_choices.firstObject.habitual ? @" · 常选首选" : @""),_traditional?@"繁":@"简",_typed,
                     (unsigned long)(page/pageSize+1),(unsigned long)((_choices.count+pageSize-1)/pageSize)];
     if (self.suggestedWord && _modelIndex==1) info=[info stringByAppendingFormat:@"    %@  %@",page==0 ? @"2 / Tab" : @"Tab",self.suggestedWord];
-    if (_mode==RWEnglish) info=[NSString stringWithFormat:@"智能英文%@  %lu/%lu    %@",_choices.count>1 && _choices[1].habitual ? @" · 常选建议" : @"",(unsigned long)(page/pageSize+1),
+    if (self.englishInput) info=[NSString stringWithFormat:@"智能英文%@  %lu/%lu    %@",_choices.count>1 && _choices[1].habitual ? @" · 常选建议" : @"",(unsigned long)(page/pageSize+1),
         (unsigned long)((_choices.count+pageSize-1)/pageSize),RWEnglishDefinition(_choices[_focus].text)];
     if (_generationStatus.length) info=[info stringByAppendingFormat:@"    %@",_generationStatus];
     [self updateCaret];
@@ -378,7 +383,7 @@ static BOOL englishText(RWCandidate *item) {
 - (void)applyHabitScores {
     if (!_habitScores.count || !_choices.count || _privateMode || _partial) return;
     RWCandidate *first=_choices.firstObject;
-    BOOL english=_mode==RWEnglish;
+    BOOL english=self.englishInput;
     if (first.habitual || (!english && !_chineseRanking)) return;
     NSString *token=_typed.lowercaseString;
     if (english && (token.length<2 || [_defaults dictionaryForKey:@"englishExpansions"][token])) return;
@@ -407,16 +412,17 @@ static BOOL englishText(RWCandidate *item) {
     _modelCandidateLimit=RWModelCandidateLimit; _pg200Finished=NO; _pg200Failed=NO; _pg200Result=nil;
     [_pg200 cancel]; [_nova cancel]; [_model cancel]; [_jev cancel]; _modelIndex=-1; _focus=0; _promoted=NO;
     if (!_typed.length) { [self cancel]; return; }
-    if (_mode==RWEnglish) {
+    if (self.englishInput) {
         NSMutableArray *choices=[NSMutableArray array];
         NSDictionary *expansions=[_defaults dictionaryForKey:@"englishExpansions"];
-        for (NSString *word in RWSmartEnglishSuggestions(_typed,expansions)) {
+        NSString *token=[_typed substringFromIndex:_englishPrefixLength];
+        for (NSString *word in RWSmartEnglishSuggestions(token,expansions)) {
             RWCandidate *candidate=[RWCandidate word:word index:-1];
             candidate.english=YES;
             [choices addObject:candidate];
         }
-        _choices=(_learning && !_privateMode) ? [_learning rankEnglish:choices token:_typed expansion:expansions[_typed.lowercaseString]] : choices.copy;
-        [self applyHabitScores];
+        _choices=(_learning && !_privateMode) ? [_learning rankEnglish:choices token:token expansion:expansions[token.lowercaseString]] : choices.copy;
+        if (!_englishPrefixLength) [self applyHabitScores];
         // The literal is never scored. Even a learned correction or a custom
         // expansion must require an explicit selection.
         RWCandidate *literal=[RWCandidate word:_typed index:-1];
@@ -785,7 +791,8 @@ static BOOL englishText(RWCandidate *item) {
     BOOL continuation=selection==RWContinuation;
     NSUInteger start=continuation ? _nextLocation : [_client markedRange].location;
     NSString *code=continuation ? RWContinuationCode : _typed;
-    BOOL assembled=_partial;
+    BOOL compound=_englishPrefixLength>0;
+    BOOL assembled=_partial || compound;
     BOOL generated=!_translation && [_generatedChoice.text isEqual:word];
     // Return confirms the highlighted English choice without a separator.
     BOOL deliberate=selection==RWDeliberate || selection==RWEnglishReturn;
@@ -812,6 +819,7 @@ static BOOL englishText(RWCandidate *item) {
     if (!_privateMode) {
         NSString *updated=[_context stringByAppendingString:output];
         _context=updated.length>48 ? [updated substringWithRange:[updated rangeOfComposedCharacterSequencesForRange:NSMakeRange(updated.length-48,48)]] : updated;
+        if (compound) { _cue=nil; return; }
         BOOL correctedLiteral=_mode==RWEnglish && verifiedRepair && RWEnglishWord(word);
         if ((selection!=RWRaw || correctedLiteral) && (_mode==RWEnglish || !english || RWEnglishWord(word))) {
             [_learning accept:word code:code script:_mode==RWEnglish ? RWEnglishLearningScope : _traditional cue:_cue explicit:(deliberate || continuation) generated:generated oldWord:verifiedRepair ? repair.word : nil oldCode:verifiedRepair ? repair.code : nil deletionDebit:verifiedRepair ? repair.deletionDebit : 0];
@@ -850,13 +858,14 @@ static BOOL englishText(RWCandidate *item) {
         [self commitText:item.text english:NO selection:RWRaw]; return;
     }
     NSString *text=item.index<0 ? item.text : [_engine select:item.index];
+    if (_englishPrefixLength && index>0) text=[[_typed substringToIndex:_englishPrefixLength] stringByAppendingString:text];
     if (!text && _engine.raw.length) { _partial=YES; _lettersAfterCaret=0; [self refresh]; return; }
     [self commitText:text ?: item.text english:item.english selection:selection];
 }
 - (void)finish {
     [self dismissContinuations];
     if (!_typed.length) return;
-    if (_mode==RWEnglish) {
+    if (self.englishInput) {
         [self commitText:_typed english:YES selection:RWRaw];
         return;
     }
@@ -1047,9 +1056,13 @@ static BOOL englishText(RWCandidate *item) {
 }
 - (void)replaceLetters:(NSRange)range with:(NSString *)letters {
     _typed=[_typed stringByReplacingCharactersInRange:range withString:letters];
+    if (_englishPrefixLength) {
+        NSRange separator=[_typed rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@",."] options:NSBackwardsSearch];
+        _englishPrefixLength=separator.location==NSNotFound ? 0 : NSMaxRange(separator);
+    }
     _lettersAfterCaret=_typed.length-range.location-letters.length;
     [_engine clear];
-    if (_mode!=RWEnglish) for (NSUInteger i=0;i<_typed.length;i++) [_engine key:tolower((int)[_typed characterAtIndex:i])];
+    if (!self.englishInput) for (NSUInteger i=0;i<_typed.length;i++) [_engine key:tolower((int)[_typed characterAtIndex:i])];
     if (_typed.length) [self refresh];
     else {
         [_client setMarkedText:@"" selectionRange:NSMakeRange(0,0) replacementRange:activeRange()];
@@ -1062,6 +1075,8 @@ static BOOL englishText(RWCandidate *item) {
     if (!flagsChanged && event.type!=NSEventTypeKeyDown) return NO;
     NSEventModifierFlags tap=[_modifierTracker consume:event];
     if (flagsChanged && !tap) return NO;
+    NSString *pagePunctuation=_pagePunctuation;
+    _pagePunctuation=nil;
     NSInteger shortcutKey=flagsChanged ? RWModifierTap : (NSInteger)event.keyCode;
     NSEventModifierFlags shortcutMods=flagsChanged ? tap : event.modifierFlags;
     if (tap==RWDirectTap) {
@@ -1116,7 +1131,7 @@ static BOOL englishText(RWCandidate *item) {
     NSEventModifierFlags commandMods=mods & (NSEventModifierFlagControl|NSEventModifierFlagOption|NSEventModifierFlagCommand|NSEventModifierFlagShift);
     if (_typed.length && commandMods==NSEventModifierFlagOption && (key==36 || key==76) &&
         [self commitTranslationAt:_focus]) return YES;
-    if (_mode!=RWEnglish && _typed.length && !_partial && !_privateMode && commandMods==(NSEventModifierFlagControl|NSEventModifierFlagOption) && (key==5 || key==17)) {
+    if (!self.englishInput && _typed.length && !_partial && !_privateMode && commandMods==(NSEventModifierFlagControl|NSEventModifierFlagOption) && (key==5 || key==17)) {
         [self requestGeneration:key==5 ? RWSentence : RWTranslation automatic:NO]; return YES;
     }
     if (mods & (NSEventModifierFlagCommand|NSEventModifierFlagControl|NSEventModifierFlagOption)) {
@@ -1160,13 +1175,13 @@ static BOOL englishText(RWCandidate *item) {
             [_client setMarkedText:_typed selectionRange:NSMakeRange(_typed.length-_lettersAfterCaret,0) replacementRange:activeRange()];
             [self display]; return YES;
         }
-        if (!_partial && !commandMods && (key==117 || (key==51 && _lettersAfterCaret))) {
+        if (!_partial && ((!commandMods && (key==117 || (key==51 && _lettersAfterCaret))) || (key==51 && _englishPrefixLength))) {
             if (key==117 && _lettersAfterCaret) [self replaceLetters:NSMakeRange(caret,1) with:@""];
             if (key==51 && caret) [self replaceLetters:NSMakeRange(caret-1,1) with:@""];
             return YES;
         }
         if (key==51) {
-            if (_mode!=RWEnglish) [_engine key:0xff08];
+            if (!self.englishInput) [_engine key:0xff08];
             _typed=_partial ? _engine.raw : [_typed substringToIndex:_typed.length-1];
             if (!_typed.length) { [_client setMarkedText:@"" selectionRange:NSMakeRange(0,0) replacementRange:activeRange()]; [self reset]; }
             else [self refresh];
@@ -1174,7 +1189,7 @@ static BOOL englishText(RWCandidate *item) {
         }
         NSUInteger pageSize=RWCandidatesPerPage(_defaults);
         if (key==53) { [self cancel]; return YES; }
-        if (_mode==RWEnglish && (key==36 || key==76 || key==48)) {
+        if (self.englishInput && (key==36 || key==76 || key==48)) {
             [self pick:_focus selection:key==48 ? RWDeliberate : RWEnglishReturn];
             return YES;
         }
@@ -1185,7 +1200,14 @@ static BOOL englishText(RWCandidate *item) {
         BOOL nextPage=!commandMods && ([chars isEqual:@"."] || [chars isEqual:@"。"]);
         // Single-page English words still accept punctuation directly.
         BOOL pageWithPunctuation=_mode!=RWEnglish || _choices.count>pageSize;
+        if (!pageWithPunctuation && (previousPage || nextPage) && [_defaults integerForKey:@"punctuationMode"]!=1) {
+            [self commitText:[_typed stringByAppendingString:previousPage ? @"," : @"."] english:YES selection:RWRaw];
+            return YES;
+        }
         if (pageWithPunctuation && _choices.count && (previousPage || nextPage)) {
+            // Even at a page boundary, a following letter can disambiguate the key.
+            if (!_partial && !_lettersAfterCaret && (_mode==RWEnglish || RWAutoEnglish(_defaults)))
+                _pagePunctuation=previousPage ? @"," : @".";
             if ((previousPage && _focus/pageSize==0) || (nextPage && _focus/pageSize==(_choices.count-1)/pageSize)) return YES;
             key=previousPage ? 116 : 121;
         }
@@ -1206,13 +1228,24 @@ static BOOL englishText(RWCandidate *item) {
             if (_typed.length<96) [self replaceLetters:NSMakeRange(_typed.length-_lettersAfterCaret,0) with:chars];
             return YES;
         }
-        if (_mode==RWAuto && RWAutoEnglish(_defaults) && c>='A' && c<='Z' && _typed.length>1 &&
+        // IMK may coalesce insertText and setMarkedText within one key event.
+        // Keep the entire spelling in one marked range until confirmation.
+        if (pagePunctuation && letter) {
+            _typed=[_typed stringByAppendingString:pagePunctuation];
+            _englishPrefixLength=_typed.length;
+            [_engine clear];
+        }
+        if (!self.englishInput && RWAutoEnglish(_defaults) && c>='A' && c<='Z' && _typed.length>1 &&
             [_typed isEqual:_typed.lowercaseString] && !RWEnglishWord(_typed) &&
             !_choices.firstObject.english) [self finish];
+        if (_englishPrefixLength && _typed.length>=96) {
+            [self commitText:[_typed stringByAppendingString:chars] english:YES selection:RWRaw];
+            return YES;
+        }
         if (_typed.length>=96) [self finish];
         if (!_typed.length) [self beginWord];
         _typed=[_typed stringByAppendingString:chars];
-        if (_mode!=RWEnglish) [_engine key:tolower((int)c)];
+        if (!self.englishInput) [_engine key:tolower((int)c)];
         [self refresh]; return YES;
     }
     if (_typed.length) [self finish];

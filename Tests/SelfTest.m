@@ -333,11 +333,20 @@ static int sessionTests(NSString *dir) {
         CHECK(press(s,host,@".",47,0) && [host.document hasSuffix:[nextWord stringByAppendingString:@"."]]);
     }
     [defaults setInteger:5 forKey:@"candidatesPerPage"];
+    for (NSString *sep in @[@".",@",",@"。",@"，"]) {
+        type(s,host,@"pro");
+        BOOL dot=[sep isEqual:@"."] || [sep isEqual:@"。"];
+        CHECK(press(s,host,sep,dot ? 47 : 43,0) && [host.document hasSuffix:@"pro"]);
+        type(s,host,@"File");
+        CHECK([s.choices.firstObject.text isEqual:dot ? @"pro.File" : @"pro,File"] && press(s,host,@"\r",36,0));
+        CHECK([host.document hasSuffix:dot ? @"pro.File" : @"pro,File"] && s.mode==RWEnglish);
+    }
     type(s,host,@"hello"); CHECK(press(s,host,@" ",49,0));
     CHECK(!press(s,host,@" ",49,0) && !press(s,host,@",",43,0) && [host.document hasSuffix:@"hello  ,"]);
     type(s,host,@"RimeWhaleTestWord"); press(s,host,@".",47,0);
     CHECK([host.document hasSuffix:@"RimeWhaleTestWord."]);
     type(s,host,@"brb"); press(s,host,@"",53,0); CHECK([host.document hasSuffix:@"RimeWhaleTestWord."]);
+    type(s,host,@"RimeWhaleTestWord。"); CHECK([host.document hasSuffix:@"RimeWhaleTestWord."]);
     [host.document setString:@""]; host.selectedRange=NSMakeRange(0,0);
     flags(s,60,NSEventModifierFlagShift); flags(s,60,0); CHECK(s.mode==RWAuto);
     flags(s,56,NSEventModifierFlagShift); press(s,host,@"A",0,NSEventModifierFlagShift); flags(s,56,0);
@@ -348,6 +357,28 @@ static int sessionTests(NSString *dir) {
     CHECK(press(s,host,@"1",18,0) && [host.document isEqual:secondPage]);
     CHECK(press(s,host,@",",43,0) && [host.document hasSuffix:@"，"]);
     [host.document setString:@""]; host.selectedRange=NSMakeRange(0,0); [s leave]; [s setMode:RWAuto];
+    [defaults setBool:YES forKey:@"autoEnglish"];
+    type(s,host,@"api.example.com");
+    CHECK([host.document isEqual:@"api.example.com"] && [s.choices.firstObject.text isEqual:@"api.example.com"] && host.markedRange.length==15);
+    CHECK(press(s,host,@" ",49,0) && [host.document isEqual:@"api.example.com"] && s.mode==RWAuto);
+    type(s,host,@"shi"); CHECK(!s.choices.firstObject.english); [s cancel];
+    type(s,host,@"shi，nihao"); CHECK([s.choices.firstObject.text isEqual:@"shi,nihao"]);
+    CHECK(press(s,host,@" ",49,0) && [host.document hasSuffix:@"shi,nihao"]);
+    type(s,host,@"a。b"); CHECK(press(s,host,@"\r",36,0) && [host.document hasSuffix:@"a.b"]);
+    type(s,host,@"shi.a"); CHECK(press(s,host,@"",51,0) && press(s,host,@"",51,0));
+    CHECK(!s.choices.firstObject.english && [host.document hasSuffix:@"shi"]); [s cancel];
+    type(s,host,@"api.appl"); CHECK(choose(s,host,@"application") && [host.document hasSuffix:@"api.application"]);
+    type(s,host,@"shi."); CHECK(press(s,host,@"",53,0));
+    type(s,host,@"nihao"); CHECK([s.choices.firstObject.text isEqual:@"你好"]); [s cancel];
+    type(s,host,@"gan."); CHECK(press(s,host,@"",51,0)); type(s,host,@"nj");
+    CHECK([s.choices.firstObject.text isEqual:@"感觉"]); [s cancel];
+    type(s,host,@"gan"); CHECK(press(s,host,@"",121,0)); type(s,host,@"j");
+    CHECK([s.choices.firstObject.text isEqual:@"感觉"]); [s cancel];
+    [defaults setBool:NO forKey:@"autoEnglish"];
+    type(s,host,@"gan.j"); CHECK([s.choices.firstObject.text isEqual:@"感觉"]); [s cancel];
+    [defaults setBool:YES forKey:@"autoEnglish"];
+    puts("PASS: comma and period paging, literal English segments, chained domains, cancellation and disabled recognition.");
+    [host.document setString:@""]; host.selectedRange=NSMakeRange(0,0); [s leave];
     type(s,host,@"zidng"); press(s,host,@"",123,0); press(s,host,@"",123,0);
     CHECK(host.selectedRange.location==3); type(s,host,@"o");
     CHECK([host.document isEqual:@"zidong"] && host.selectedRange.location==4);
@@ -1512,6 +1543,11 @@ int RWNativeTest(RWLearning *learning) {
     for (NSString *c in @[@"t",@"e",@"h"]) CHECK(sendKey(c,0));
     CHECK(sendKey(@"\r",36) && [editor.string isEqual:@"helloapple,teh teh"] && !editor.hasMarkedText && !panel.isVisible);
     puts("PASS: native Smart English preserves literal spelling, Space adds a separator and Return does not.");
+    for (NSString *c in @[@"p",@"r",@"o"]) CHECK(sendKey(c,0));
+    CHECK(sendKey(@".",47) && [editor.string hasSuffix:@"pro"]);
+    CHECK(sendKey(@"a",0) && sendKey(@"i",0) && [editor.string hasSuffix:@"pro.ai"]);
+    CHECK(sendKey(@"\r",36) && [editor.string hasSuffix:@"pro.ai"] && !editor.hasMarkedText);
+    puts("PASS: native paging followed by letters preserves the spelling and period.");
     flags(session,59,NSEventModifierFlagControl); flags(session,60,RWDirectTap);
     flags(session,59,NSEventModifierFlagShift); flags(session,60,0);
     CHECK(session.mode==RWEnglishDirect && !sendKey(@"a",0) && !editor.hasMarkedText);
