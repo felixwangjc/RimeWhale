@@ -6,6 +6,7 @@ BOOL RWContinuationDigitsEnabled(NSUserDefaults *defaults);
 BOOL RWContinuationsEnabled(NSUserDefaults *defaults);
 BOOL RWSentenceSuggestionsEnabled(NSUserDefaults *defaults);
 BOOL RWAutoEnglish(NSUserDefaults *defaults);
+BOOL RWRareCharactersEnabled(NSUserDefaults *defaults);
 BOOL RWFuzzyEnabled(NSUserDefaults *defaults);
 BOOL RWPG200AutoFirst(NSUserDefaults *defaults);
 BOOL RWJevAutoFirst(NSUserDefaults *defaults);

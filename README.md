@@ -50,7 +50,9 @@ RimeWhale 是为 macOS 开发的中英文输入法。本地词典提供即时候
 
 标点模式为「随输入语言」时，数字后直接输入英文标点，适用于 `3.14`、`12:30` 和 `1,000`。手动选择「中文标点」仍使用中文标点。候选列表中的编号与文字分列对齐。
 
-默认启用模糊拼音补充候选，覆盖 zh/z、ch/c、sh/s、n/l 和 an/ang、en/eng、in/ing。模糊候选排在常用精确候选后面，超出一页时可以翻页。每次组合最多读取 160 个词库候选，覆盖当前简体字表中 `ji` 和 `yi` 等同音字较多的拼音。
+默认启用模糊拼音补充候选，覆盖 zh/z、ch/c、sh/s、n/l 和 an/ang、en/eng、in/ing。模糊候选排在常用精确候选后面，超出一页时可以翻页。每次组合最多读取 160 个基础词库候选，覆盖当前简体字表中 `ji` 和 `yi` 等同音字较多的拼音。
+
+在「鲸输入法设置」中勾选「生僻字扩展库」并保存，即可用完整单音节拼音查找生僻字、异体字和补充读音。例如输入 `da` 后翻页查找「龘」。扩展库默认关闭，精简版和完整版均已内置，可离线使用。新增候选保留字表原字形，去重后追加到原有候选末尾，不占用基础候选的 160 个名额，也不参与模型提首。部分生僻字的显示需要应用所用字体支持。
 
 ## 输入法怎样学习
 
@@ -168,7 +170,7 @@ PG200 在输入法进程的后台队列运行。词库先显示候选，全拼�
 
 带有 FoundationModels 的 macOS 26 或以上 SDK 会额外编译端侧模型组件。旧 SDK 构建仍提供原有输入法和 Ollama。
 
-首次源码构建需要 CMake，并会下载和校验固定版本 b11632 的 llama.cpp。已有 CMake 可通过环境变量 `CMAKE` 指定。另需 macOS、Xcode Command Line Tools、Python 3、Squirrel，以及已经部署的雾凇拼音。本版本默认取 `/Library/Input Methods/Squirrel.app` 和 `~/Library/Rime`，可用 `SQUIRREL_APP`、`RIME_DATA` 指定其他路径。构建时从雾凇的 `cn_dicts/base.dict.yaml`、`Vendor/Frost` 中的固定词表和 `Resources/Continuations.txt` 生成只读索引。白霜与 Lokey 数据来源见 [第三方组件](THIRD_PARTY.md)。应用内置编译后的词典、拼音索引和 OpenCC，并有自己的学习库。构建不会下载万象或 Nova。`Resources/Models.json` 指定模型地址、大小、校验值和来源。维护者可运行 `python3 scripts/export-models.py` 从本地已验证的文件生成 `build/r2-models/` 供上传。
+首次源码构建需要 CMake，并会下载和校验固定版本 b11632 的 llama.cpp。已有 CMake 可通过环境变量 `CMAKE` 指定。另需 macOS、Xcode Command Line Tools、Python 3、Squirrel，以及已经部署的雾凇拼音。本版本默认取 `/Library/Input Methods/Squirrel.app` 和 `~/Library/Rime`，可用 `SQUIRREL_APP`、`RIME_DATA` 指定其他路径。构建时从雾凇的 `cn_dicts/base.dict.yaml`、`cn_dicts/8105.dict.yaml`、`cn_dicts/41448.dict.yaml`、`Vendor/Frost` 中的固定词表和 `Resources/Continuations.txt` 生成只读索引。白霜与 Lokey 数据来源见 [第三方组件](THIRD_PARTY.md)。应用内置编译后的词典、拼音索引和 OpenCC，并有自己的学习库。构建不会下载万象或 Nova。`Resources/Models.json` 指定模型地址、大小、校验值和来源。维护者可运行 `python3 scripts/export-models.py` 从本地已验证的文件生成 `build/r2-models/` 供上传。
 
 ```bash
 ./scripts/build.sh

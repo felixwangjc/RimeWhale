@@ -216,6 +216,7 @@ BOOL RWContinuationDigitsEnabled(NSUserDefaults *defaults) { return enabledByDef
 BOOL RWContinuationsEnabled(NSUserDefaults *defaults) { return enabledByDefault(defaults,@"continuations"); }
 BOOL RWSentenceSuggestionsEnabled(NSUserDefaults *defaults) { return enabledByDefault(defaults,@"autoSentence"); }
 BOOL RWAutoEnglish(NSUserDefaults *defaults) { return enabledByDefault(defaults,@"autoEnglish"); }
+BOOL RWRareCharactersEnabled(NSUserDefaults *defaults) { return [defaults boolForKey:@"rareCharacters"]; }
 BOOL RWFuzzyEnabled(NSUserDefaults *defaults) { return enabledByDefault(defaults,@"fuzzyPinyin"); }
 BOOL RWJevAutoFirst(NSUserDefaults *defaults) { return enabledByDefault(defaults,@"jevAutoFirst"); }
 
@@ -313,8 +314,11 @@ void RWShowPreferences(void) {
     NSPopUpButton *style=popup(view,@"标点模式",@[@"随输入语言",@"中文标点",@"英文标点"],currentPunct>=0 && currentPunct<=2 ? currentPunct : 0,113);
     NSButton *fuzzy=[NSButton checkboxWithTitle:@"自动补充模糊拼音候选" target:nil action:NULL];
     fuzzy.frame=NSMakeRect(0,86,194,23); fuzzy.state=RWFuzzyEnabled(d); [view addSubview:fuzzy];
-    NSButton *promote=[NSButton checkboxWithTitle:@"Jev 高置信度时自动升为首选" target:nil action:NULL];
-    promote.frame=NSMakeRect(0,59,335,23); promote.state=RWJevAutoFirst(d); [view addSubview:promote];
+    NSButton *rare=[NSButton checkboxWithTitle:@"生僻字扩展库" target:nil action:NULL];
+    rare.frame=NSMakeRect(200,59,140,23); rare.state=RWRareCharactersEnabled(d); [view addSubview:rare];
+    rare.toolTip=@"输入完整拼音后，在已有候选末尾追加生僻字和异体字。离线可用。";
+    NSButton *promote=[NSButton checkboxWithTitle:@"Jev 高置信度自动升为首选" target:nil action:NULL];
+    promote.frame=NSMakeRect(0,59,198,23); promote.state=RWJevAutoFirst(d); [view addSubview:promote];
     NSButton *native=[NSButton checkboxWithTitle:@"PG200 或 Nova 优势明显时自动升为首选" target:nil action:NULL];
     native.frame=NSMakeRect(0,32,335,23); native.state=RWPG200AutoFirst(d); [view addSubview:native];
     NSButton *hybrid=[NSButton checkboxWithTitle:@"使用云端 Jev 时同时参考本机 PG200" target:nil action:NULL];
@@ -339,6 +343,7 @@ void RWShowPreferences(void) {
     [language saveTo:d];
     [punct saveTo:d];
     [d setInteger:style.indexOfSelectedItem forKey:@"punctuationMode"];
+    [d setBool:rare.state==NSControlStateValueOn forKey:@"rareCharacters"];
     [d setBool:fuzzy.state==NSControlStateValueOn forKey:@"fuzzyPinyin"];
     [d setBool:promote.state==NSControlStateValueOn forKey:@"jevAutoFirst"];
     [d setBool:native.state==NSControlStateValueOn forKey:@"pg200AutoFirst"];

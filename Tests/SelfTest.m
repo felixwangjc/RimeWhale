@@ -216,6 +216,44 @@ static int frostTests(void) {
     return 0;
 }
 
+static int rareCharacterTests(void) {
+    NSString *suite=[@"test.rimewhale.rare." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    CHECK(!RWRareCharactersEnabled(d));
+    [d setInteger:5 forKey:@"candidatesPerPage"];
+    RWTestHost *h=[RWTestHost new];
+    RWLearning *learning=[[RWLearning alloc] initWithPath:@":memory:"];
+    RWSession *s=[[RWSession alloc] initWithClient:(id)h learning:learning panel:nil defaults:d];
+    type(s,h,@"da");
+    NSArray *original=[s.choices valueForKey:@"text"];
+    CHECK(![original containsObject:@"龘"]);
+    [d setBool:YES forKey:@"rareCharacters"]; RWNotifySettings(d);
+    NSArray *words=[s.choices valueForKey:@"text"];
+    CHECK([[words subarrayWithRange:NSMakeRange(0,original.count)] isEqual:original]);
+    NSUInteger i=[words indexOfObject:@"龘"];
+    CHECK(i!=NSNotFound && i>=original.count && ![s canPromoteCandidateAtIndex:i]);
+    [s applyIndex:i baseline:s.choices alternative:NO mayLead:YES];
+    CHECK([[s.choices valueForKey:@"text"] isEqual:words]);
+    [s applyIndex:1 baseline:s.choices alternative:NO mayLead:NO];
+    CHECK(choose(s,h,@"龘") && [h.document isEqual:@"龘"]);
+    type(s,h,@"da"); CHECK([[s.choices valueForKey:@"text"] isEqual:words]);
+    [d setBool:NO forKey:@"rareCharacters"]; RWNotifySettings(d);
+    CHECK([[s.choices valueForKey:@"text"] isEqual:original]); [s cancel];
+    [d setBool:YES forKey:@"rareCharacters"];
+    type(s,h,@"nia"); CHECK(choose(s,h,@"𲰹") && [h.document hasSuffix:@"𲰹"]);
+    for (NSArray *pair in @[@[@"jie",@"偈"],@[@"niao",@"溺"],@[@"qie",@"契"],@[@"qie",@"砌"],
+                            @[@"xian",@"铣"],@[@"zhuo",@"著"],@[@"zhuo",@"躅"]]) {
+        type(s,h,pair[0]);
+        CHECK(choose(s,h,pair[1]) && [h.document hasSuffix:pair[1]] && h.markedRange.location==NSNotFound);
+    }
+    [s setTraditional:YES]; type(s,h,@"zhe");
+    CHECK(choose(s,h,@"𪚥") && [h.document hasSuffix:@"𪚥"]);
+    [s setMode:RWEnglish]; type(s,h,@"da"); CHECK(![[s.choices valueForKey:@"text"] containsObject:@"龘"]);
+    [s cancel]; [d removePersistentDomainForName:suite];
+    puts("PASS: optional rare characters, stable common prefix, model isolation, live switch, extended Unicode and Smart English.");
+    return 0;
+}
+
 static int habitTests(NSString *dir) {
     NSString *suite=[@"test.rimewhale.pairs." stringByAppendingString:NSUUID.UUID.UUIDString];
     NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
@@ -1111,6 +1149,7 @@ int RWTests(NSString *dataDir) {
     if (!result) result=glossTests();
     if (!result) result=continuationTests(dir);
     if (!result) result=frostTests();
+    if (!result) result=rareCharacterTests();
     if (!result) result=habitTests(dir);
     if (!result) result=sessionTests(dir);
     if (!result) result=adaptiveTests(dir);

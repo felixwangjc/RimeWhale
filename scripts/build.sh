@@ -14,7 +14,7 @@ app="$stage/RimeWhale.app"
 bundle="$app/Contents"
 res="$bundle/Resources"
 fw="$bundle/Frameworks"
-for file in "$squirrel/Frameworks/librime.1.dylib" "$squirrel/Frameworks/rime-plugins/librime-octagram.dylib" "$ice/build/rime_ice.table.bin" "$ice/build/rime_ice.prism.bin" "$ice/cn_dicts/8105.dict.yaml" "$ice/cn_dicts/base.dict.yaml"; do
+for file in "$squirrel/Frameworks/librime.1.dylib" "$squirrel/Frameworks/rime-plugins/librime-octagram.dylib" "$ice/build/rime_ice.table.bin" "$ice/build/rime_ice.prism.bin" "$ice/cn_dicts/8105.dict.yaml" "$ice/cn_dicts/41448.dict.yaml" "$ice/cn_dicts/base.dict.yaml"; do
     [[ -f "$file" ]] || { echo "Missing dependency: $file" >&2; exit 1; }
 done
 mkdir -p "$bundle/MacOS" "$fw" "$res/Rime/build" "$res/en.lproj" "$res/zh-Hans.lproj"

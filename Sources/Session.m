@@ -11,6 +11,7 @@
 #import "PG200.h"
 #import <Carbon/Carbon.h>
 
+static const NSInteger RWRareIndex=-4;
 typedef NS_ENUM(NSUInteger, RWSelection) { RWAutomatic, RWDeliberate, RWEnglishReturn, RWRaw, RWImplicit, RWContinuation };
 
 NSString *RWModeName(RWMode mode) {
@@ -256,7 +257,7 @@ static BOOL englishText(RWCandidate *item) {
 }
 - (BOOL)canLead:(RWCandidate *)candidate baseline:(RWCandidate *)first {
     if (_partial || first.habitual || first.english) return NO;
-    if (candidate.english || candidate.fuzzy || candidate.disfavored) return NO;
+    if (candidate.index==RWRareIndex || candidate.english || candidate.fuzzy || candidate.disfavored) return NO;
     if (candidate.index<0) return YES; // A directly committed correction alias or full literal.
     if (!_probeEngine) _probeEngine=[[RWEngine alloc] initWithDictionaryOnly:_dictionaryOnly];
     [_probeEngine clear];
@@ -325,7 +326,7 @@ static BOOL englishText(RWCandidate *item) {
 - (void)applyIndex:(NSInteger)n baseline:(NSArray<RWCandidate *> *)base alternative:(BOOL)alternative mayLead:(BOOL)mayLead {
     if (n<0 || n>=(NSInteger)base.count) return;
     RWCandidate *pick=base[(NSUInteger)n], *first=base.firstObject;
-    if (pick.disfavored || (_chineseRanking && englishText(pick))) return;
+    if (pick.index==RWRareIndex || pick.disfavored || (_chineseRanking && englishText(pick))) return;
     BOOL leads=n>0 && mayLead && [self canLead:pick baseline:first];
     if (alternative) { _alternativeChoice=pick; _alternativeLeads=leads; }
     else { _localChoice=pick; _localLeads=leads; }
@@ -486,6 +487,19 @@ static BOOL englishText(RWCandidate *item) {
         _choices=[front arrayByAddingObjectsFromArray:rest];
     }
     [self applyHabitScores];
+    // Keep the tail through asynchronous reordering, outside every model's input.
+    NSUInteger regularCount=_choices.count;
+    if (!_partial && RWRareCharactersEnabled(_defaults)) {
+        NSArray *extra=RWRareCharacters(_typed);
+        if (extra.count) {
+            NSSet *known=[NSSet setWithArray:[_choices valueForKey:@"text"]];
+            NSMutableArray *all=_choices.mutableCopy;
+            for (NSString *word in extra) {
+                if (![known containsObject:word]) [all addObject:[RWCandidate word:word index:RWRareIndex]];
+            }
+            _choices=all;
+        }
+    }
     NSString *mark=_partial ? _engine.preedit : _typed;
     [_client setMarkedText:mark selectionRange:NSMakeRange(mark.length-_lettersAfterCaret,0) replacementRange:activeRange()];
     NSString *generationModel=RWLocalLanguageModel(_defaults);
@@ -493,7 +507,7 @@ static BOOL englishText(RWCandidate *item) {
     RWJevProvider provider=RWActiveJevProvider(_defaults);
     NSString *localContext=_localContext ?: _context;
     // Resolve once per word so adding letters never switches the active model.
-    if (!_automaticRoute && !_privateMode && !_partial && _choices.count>1)
+    if (!_automaticRoute && !_privateMode && !_partial && regularCount>1)
         _automaticRoute=[RWModelRouter choose:_defaults localContext:localContext sessionContext:_context cloudReady:!_jev.coolingDown];
     BOOL native=NO;
     if (_automaticRoute) {
@@ -511,12 +525,12 @@ static BOOL englishText(RWCandidate *item) {
         native=_hybrid || (provider==RWJevOff && [_defaults boolForKey:@"pg200Enabled"]);
     }
     BOOL apple=_appleMode;
-    if (!_privateMode && !_partial && _choices.count>1) {
+    if (!_privateMode && !_partial && regularCount>1) {
         NSArray<RWCandidate *> *base=_choices;
         __weak RWSession *weakSelf=self;
         _rankStart=NSProcessInfo.processInfo.systemUptime;
         BOOL useStandard=(provider!=RWJevOff || (model.length && !apple)) ? _context.length>0 : localContext.length>0;
-        NSArray *standard=(!native || _hybrid) && useStandard ? [[base subarrayWithRange:NSMakeRange(0,MIN(RWModelCandidateLimit,base.count))] valueForKey:@"text"] : nil;
+        NSArray *standard=(!native || _hybrid) && useStandard ? [[base subarrayWithRange:NSMakeRange(0,MIN(RWModelCandidateLimit,regularCount))] valueForKey:@"text"] : nil;
         if (provider!=RWJevOff && _context.length) {
             [_jev request:standard code:_typed context:_context provider:provider maySend:^BOOL{
                 RWSession *s=weakSelf;
@@ -534,7 +548,7 @@ static BOOL englishText(RWCandidate *item) {
         if (native && localContext.length) {
             _modelCandidateLimit=RWPG200CandidateLimit(_typed,_engine.preedit);
             NSMutableArray *readings=[NSMutableArray array];
-            for (RWCandidate *item in [base subarrayWithRange:NSMakeRange(0,MIN(base.count,_modelCandidateLimit))])
+            for (RWCandidate *item in [base subarrayWithRange:NSMakeRange(0,MIN(regularCount,_modelCandidateLimit))])
                 [readings addObject:item.fuzzy || item.english ? @"" : item.text];
             [_pg200 request:readings.copy context:localContext traditional:_traditional completion:^(RWPG200Result *result){
                 RWSession *s=weakSelf;
@@ -550,7 +564,7 @@ static BOOL englishText(RWCandidate *item) {
             }];
         }
         if (_novaMode && localContext.length) {
-            NSArray *words=[[base subarrayWithRange:NSMakeRange(0,MIN(RWModelCandidateLimit,base.count))] valueForKey:@"text"];
+            NSArray *words=[[base subarrayWithRange:NSMakeRange(0,MIN(RWModelCandidateLimit,regularCount))] valueForKey:@"text"];
             [_nova request:words context:localContext traditional:_traditional completion:^(RWPG200Result *result){
                 RWSession *s=weakSelf;
                 if (!s || s->_privateMode || IsSecureEventInputEnabled() || s->_focus) return;
@@ -854,11 +868,19 @@ static BOOL englishText(RWCandidate *item) {
     if (IsSecureEventInputEnabled()) { [self cancel]; return; }
     if (index>=_choices.count) return;
     RWCandidate *item=_choices[index];
+    // A rare selection must not teach a correction alias that bypasses the switch.
+    if (item.index==RWRareIndex) {
+        [self commitText:item.text english:NO selection:RWRaw]; return;
+    }
     if (item==_generatedChoice && _translation) {
         [self commitText:item.text english:NO selection:RWRaw]; return;
     }
     NSString *text=item.index<0 ? item.text : [_engine select:item.index];
     if (_englishPrefixLength && index>0) text=[[_typed substringToIndex:_englishPrefixLength] stringByAppendingString:text];
+    // Rime may have offered the same glyph for a shorter prefix (ji in jie → 偈).
+    if (!text && !_partial && RWRareCharactersEnabled(_defaults) && [RWRareCharacters(_typed) containsObject:item.text]) {
+        [self commitText:item.text english:NO selection:RWRaw]; return;
+    }
     if (!text && _engine.raw.length) { _partial=YES; _lettersAfterCaret=0; [self refresh]; return; }
     [self commitText:text ?: item.text english:item.english selection:selection];
 }

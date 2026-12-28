@@ -98,10 +98,31 @@ for line in Path("Resources/Continuations.txt").read_text(encoding="utf-8").spli
     key = key.replace("_", " ")
     rows[key] = list(dict.fromkeys(words + rows.get(key, [])))[:16]
 
+# Match one exact syllable. Keep source order and distinct readings of the
+# same character, including code points outside the BMP.
+def characters(name):
+    with Path(sys.argv[1]).with_name(name + ".dict.yaml").open(encoding="utf-8") as source:
+        for line in source:
+            fields = line.rstrip().split("\t")
+            if len(fields) >= 2 and len(fields[0]) == 1 and not line.startswith("#") and re.fullmatch("[a-z]+", fields[1]):
+                yield fields[0], fields[1]
+
+
+common = set(characters("8105"))
+rare = defaultdict(dict)
+for word, code in characters("41448"):
+    if (word, code) not in common:
+        rare["~" + code][word] = None
+if not rare:
+    raise ValueError("Empty Rime Ice extended character index")
+print(f"Indexed {sum(map(len, rare.values()))} supplemental character readings")
+
 with sqlite3.connect(sys.argv[2]) as db:
     db.execute("CREATE TABLE continuation (prefix TEXT PRIMARY KEY, words TEXT NOT NULL) WITHOUT ROWID")
     db.executemany("INSERT INTO continuation VALUES (?,?)",
                    ((key, " ".join(words)) for key, words in sorted(rows.items())))
+    db.executemany("INSERT INTO continuation VALUES (?,?)",
+                   ((key, " ".join(words)) for key, words in rare.items()))
     db.executemany("INSERT INTO continuation VALUES (?,?)",
                    ((key, " ".join(best(scores, 6))) for key, scores in sorted(spellings.items())))
 print(f"Indexed {len(rows)} continuation contexts, {sum(map(len, associations.values()))} conversational pairs, "

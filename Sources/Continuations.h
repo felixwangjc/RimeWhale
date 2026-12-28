@@ -1,5 +1,8 @@
 #import <Foundation/Foundation.h>
 
+// Exact Rime Ice readings, preserving the spelling of variant characters.
+NSArray<NSString *> *RWRareCharacters(NSString *code);
+
 // Full pinyin and initials from the packaged Frost supplement.
 NSArray<NSString *> *RWFrostCandidates(NSString *code, BOOL traditional);
 

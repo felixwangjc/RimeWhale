@@ -5,7 +5,7 @@
 | 组件 | 本版用途 | 上游 |
 | --- | --- | --- |
 | librime、librime-octagram | 拼音解码、词典、统计语言模型。动态库取自本机 Squirrel 安装包，C 接口头文件对应 librime 1.16.0 | [librime](https://github.com/rime/librime)、[octagram](https://github.com/lotem/librime-octagram)、[Squirrel](https://github.com/rime/squirrel) |
-| 雾凇拼音 | 编译后的词典和拼音索引，从 8105 字表提取合法拼音音节，从基础词库生成本地联想索引 | [rime-ice](https://github.com/iDvel/rime-ice) |
+| 雾凇拼音 | 编译后的词典和拼音索引，从 8105 字表提取合法拼音音节，按拼音索引 41448 大字表的补充单字，从基础词库生成本地联想索引 | [rime-ice](https://github.com/iDvel/rime-ice) |
 | 白霜词库 | 以简体基础和扩展词表补充全拼、简拼和后续词 | [rime-frost](https://github.com/gaboolic/rime-frost/tree/f0f40f031ab9d1d3feff8c6dedfe9de6e1168098/cn_dicts) |
 | Lokey Frost Pack | 中文对话搭配统计 | [lokey-frost-pack](https://github.com/Kianuni/lokey-frost-pack/tree/79184faa14edd4df25b5beb8cfeb70929dd02223/data) |
 | 万象语法模型 | 本地整句组词，按需下载 `wanxiang-lts-zh-hans.gram`，模型文件内容沿用上游 | [RIME-LMDG](https://github.com/amzxyz/RIME-LMDG/tree/wanxiang) |

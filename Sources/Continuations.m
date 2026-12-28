@@ -29,6 +29,11 @@ static NSArray<NSString *> *convertWords(NSArray<NSString *> *words, BOOL tradit
     return [converted componentsSeparatedByString:@" "] ?: words;
 }
 
+NSArray<NSString *> *RWRareCharacters(NSString *code) {
+    if (!code.length || code.length>6) return @[];
+    return lookup([@"~" stringByAppendingString:code]);
+}
+
 NSArray<NSString *> *RWFrostCandidates(NSString *code, BOOL traditional) {
     if (code.length<3 || code.length>48) return @[];
     BOOL initials=code.length<=8;
