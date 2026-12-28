@@ -22,6 +22,15 @@ static BOOL englishWordPair(NSString *word, NSString *code) {
         [word rangeOfCharacterFromSet:invalid].location==NSNotFound &&
         [code rangeOfCharacterFromSet:invalid].location==NSNotFound;
 }
+// Use the same decay for ranking, deletion refunds and the next write. Old
+// corrections must not reappear when the user selects a recovered word.
+static double effectiveScore(double score, double updated, double now) {
+    double age=MAX(0,now-updated);
+    return score<0 ? score*MAX(0,1-age/(14*86400.)) : score/(1+age/2592000.);
+}
+static void sqliteScore(sqlite3_context *ctx, int argc, sqlite3_value **v) {
+    sqlite3_result_double(ctx,effectiveScore(sqlite3_value_double(v[0]),sqlite3_value_double(v[1]),sqlite3_value_double(v[2])));
+}
 // Match a short preceding word locally without storing it alongside the next word.
 static NSString *cueKey(NSString *cue) {
     if (!shortWord(cue)) return @"";
@@ -41,6 +50,7 @@ NSString * const RWContinuationCode=@"-next-";
     if (!(self=[super init])) return nil;
     if (sqlite3_open(path.fileSystemRepresentation,&_db)!=SQLITE_OK) return nil;
     sqlite3_busy_timeout(_db,100);
+    if (sqlite3_create_function(_db,"rw_score",3,SQLITE_UTF8|SQLITE_DETERMINISTIC,NULL,sqliteScore,NULL,NULL)!=SQLITE_OK) return nil;
     const char *schema=
         "CREATE TABLE IF NOT EXISTS daily_pair(script INTEGER,cue TEXT,token TEXT,word TEXT,weight REAL NOT NULL,updated REAL NOT NULL,PRIMARY KEY(script,cue,token)) WITHOUT ROWID;"
         "CREATE TABLE IF NOT EXISTS retained_word(script INTEGER,code TEXT,word TEXT,PRIMARY KEY(script,code,word));"
@@ -110,7 +120,7 @@ static BOOL pairWord(NSString *word, NSInteger script) {
     NSString *key=cueKey(cue);
     if (!key.length) return @{};
     sqlite3_stmt *stmt=NULL;
-    const char *sql="SELECT word,sum(score/(1+max(0,?3-updated)/2592000)) AS weight FROM choice_evidence "
+    const char *sql="SELECT word,sum(rw_score(score,updated,?3)) AS weight FROM choice_evidence "
         "WHERE script=?1 AND cue=?2 AND cue<>'' AND cue<>'*' GROUP BY word ORDER BY abs(weight) DESC, word LIMIT 32";
     if (sqlite3_prepare_v2(_db,sql,-1,&stmt,NULL)!=SQLITE_OK) return @{};
     sqlite3_bind_int(stmt,1,script); bindString(stmt,2,key);
@@ -145,7 +155,7 @@ static BOOL pairWord(NSString *word, NSInteger script) {
 - (BOOL)update:(NSString *)word code:(NSString *)code script:(NSInteger)script cueKey:(NSString *)key delta:(double)delta repairs:(int)repairs {
     sqlite3_stmt *stmt=NULL;
     const char *sql="INSERT INTO choice_evidence(script,code,cue,word,score,repairs,updated) VALUES(?,?,?,?,?,?,?) "
-        "ON CONFLICT(script,code,cue,word) DO UPDATE SET score=max(-6,min(6,score/(1+max(0,excluded.updated-updated)/2592000)+excluded.score)), "
+        "ON CONFLICT(script,code,cue,word) DO UPDATE SET score=max(-6,min(6,rw_score(score,updated,excluded.updated)+excluded.score)), "
         "repairs=min(5,repairs+excluded.repairs), updated=excluded.updated";
     if (sqlite3_prepare_v2(_db,sql,-1,&stmt,NULL)!=SQLITE_OK) return NO;
     sqlite3_bind_int(stmt,1,script); bindString(stmt,2,code); bindString(stmt,3,key); bindString(stmt,4,word);
@@ -169,13 +179,14 @@ static BOOL pairWord(NSString *word, NSInteger script) {
         sqlite3_bind_int(stmt,1,script); bindString(stmt,2,code); bindString(stmt,3,key); bindString(stmt,4,word);
         int rc=sqlite3_step(stmt);
         if (rc==SQLITE_ROW) {
-            double age=MAX(0,NSDate.date.timeIntervalSince1970-sqlite3_column_double(stmt,1));
-            previous=sqlite3_column_double(stmt,0)/(1+age/2592000.);
+            previous=effectiveScore(sqlite3_column_double(stmt,0),sqlite3_column_double(stmt,1),NSDate.date.timeIntervalSince1970);
         } else ok=rc==SQLITE_DONE;
     }
     sqlite3_finalize(stmt);
-    double debit=MIN(1.25,MAX(0,previous+6));
-    if (ok) ok=[self update:word code:code script:script cueKey:key delta:-debit repairs:0];
+    // A deletion alone is weak evidence. Undo the automatic credit for a
+    // continuation, but never deepen or refresh an existing correction.
+    double debit=MIN([code isEqual:RWContinuationCode] ? 1.05 : 0.25,MAX(0,previous+0.5));
+    if (ok && debit>0) ok=[self update:word code:code script:script cueKey:key delta:-debit repairs:0];
     if (ok && sqlite3_exec(_db,"COMMIT",NULL,NULL,NULL)==SQLITE_OK) return debit;
     sqlite3_exec(_db,"ROLLBACK",NULL,NULL,NULL);
     return 0;
@@ -214,7 +225,7 @@ static BOOL pairWord(NSString *word, NSInteger script) {
     // Bring back personal completions beyond the static prefix list, after repeated use.
     sqlite3_stmt *prefix=NULL;
     const char *find="SELECT word FROM choice_evidence WHERE script=2 AND cue='' AND word>=?1 AND word < ?1||char(127) "
-        "GROUP BY word HAVING sum(score/(1+max(0,?2-updated)/2592000))>=1.4 ORDER BY sum(score) DESC,word LIMIT 8";
+        "GROUP BY word HAVING sum(rw_score(score,updated,?2))>=1.4 ORDER BY sum(rw_score(score,updated,?2)) DESC,word LIMIT 8";
     double now=NSDate.date.timeIntervalSince1970;
     if (code.length>=3 && sqlite3_prepare_v2(_db,find,-1,&prefix,NULL)==SQLITE_OK) {
         bindString(prefix,1,code); sqlite3_bind_double(prefix,2,now);
@@ -241,8 +252,7 @@ static BOOL pairWord(NSString *word, NSInteger script) {
         NSString *word=@((const char *)sqlite3_column_text(stmt,0));
         NSString *usedCode=@((const char *)sqlite3_column_text(stmt,1));
         BOOL alias=sqlite3_column_int(stmt,4)!=0;
-        double age=MAX(0,now-sqlite3_column_double(stmt,3));
-        double value=sqlite3_column_double(stmt,2)/(1+age/2592000.);
+        double value=effectiveScore(sqlite3_column_double(stmt,2),sqlite3_column_double(stmt,3),now);
         if (alias && ![words containsObject:word]) {
             RWCandidate *added=[RWCandidate word:RWEnglishCaseLike(word,token) index:-1];
             added.english=YES; [choices addObject:added]; [words addObject:word];
@@ -305,8 +315,7 @@ static BOOL pairWord(NSString *word, NSInteger script) {
             const char *raw=(const char *)sqlite3_column_text(stmt,0);
             if (!raw) continue;
             NSString *word=@(raw);
-            double age=MAX(0,now-sqlite3_column_double(stmt,3));
-            double score=sqlite3_column_double(stmt,1)/(1+age/2592000.);
+            double score=effectiveScore(sqlite3_column_double(stmt,1),sqlite3_column_double(stmt,3),now);
             int repairs=sqlite3_column_int(stmt,2), source=sqlite3_column_int(stmt,4);
             if (source==3 && repairs<2) continue;
             if (repairs>=2 && score>0 && ![known containsObject:word]) {
@@ -330,20 +339,27 @@ static BOOL pairWord(NSString *word, NSInteger script) {
         item.disfavored=strength<0;
     }
     if (scores.count==1 && scores[first].doubleValue>=0 && [first isEqual:items.firstObject.text]) return choices;
-    // Negative feedback moves a neutral word down several positions while a
-    // user can still recover it without paging through every homophone.
+    // Even stacked penalties can move a choice behind at most two neutral
+    // neighbours. Positive evidence still promotes deliberate choices.
     NSDictionary<NSString *,NSNumber *> *ordering=scores;
     for (NSNumber *value in scores.allValues) if (value.doubleValue<0) {
         NSMutableDictionary *keys=[NSMutableDictionary dictionaryWithCapacity:choices.count];
         [choices enumerateObjectsUsingBlock:^(RWCandidate *item, NSUInteger i, BOOL *stop){
             double score=scores[item.text].doubleValue;
-            if (!keys[item.text]) keys[item.text]=score>0 ? @(score) : @(-(double)i-1+6*score);
+            if (!keys[item.text]) keys[item.text]=score>0 ? @(score) : @(-(double)i-1+MAX(-2.5,6*score));
         }];
         ordering=keys; break;
     }
-    return [choices sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(RWCandidate *a,RWCandidate *b){
+    [choices sortWithOptions:NSSortStable usingComparator:^NSComparisonResult(RWCandidate *a,RWCandidate *b){
         return [(ordering[b.text] ?: @0) compare:(ordering[a.text] ?: @0)];
     }];
+    // Keep the original leading single character visible even on a three-row page.
+    RWCandidate *original=items.firstObject;
+    if (original.text.length==1 && scores[original.text].doubleValue<0 && [choices indexOfObjectIdenticalTo:original]>2) {
+        [choices removeObjectIdenticalTo:original];
+        [choices insertObject:original atIndex:2];
+    }
+    return choices;
 }
 @end
 

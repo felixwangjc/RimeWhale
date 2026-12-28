@@ -579,6 +579,48 @@ static int adaptiveTests(NSString *dir) {
     puts("PASS: legacy weights, passive Space and host commits, contextual picks after reopening, caret edits, private mode, full vs partial and fuzzy candidate promotion.");
     return 0;
 }
+static int recoveryTests(NSString *dir) {
+    NSString *path=[dir stringByAppendingPathComponent:@"recovery.sqlite3"];
+    RWLearning *learn=[[RWLearning alloc] initWithPath:path];
+    sqlite3 *db=NULL;
+    CHECK(sqlite3_open(path.fileSystemRepresentation,&db)==SQLITE_OK);
+    CHECK(sqlite3_exec(db,
+        "INSERT INTO preference VALUES(0,'zuo','做',-4,0,strftime('%s','now'));"
+        "INSERT INTO choice_evidence VALUES(0,'zuo','','做',-3.4,0,strftime('%s','now'));"
+        "INSERT INTO choice_evidence VALUES(0,'zuo','','左',0.8,0,strftime('%s','now'));",
+        NULL,NULL,NULL)==SQLITE_OK);
+    NSString *suite=[@"test.rimewhale.recovery." stringByAppendingString:NSUUID.UUID.UUIDString];
+    NSUserDefaults *d=[[NSUserDefaults alloc] initWithSuiteName:suite];
+    [d setInteger:3 forKey:@"candidatesPerPage"];
+    RWTestHost *host=[RWTestHost new];
+    RWSession *s=[[RWSession alloc] initWithClient:(id)host learning:learn panel:nil defaults:d];
+    type(s,host,@"zuo");
+    CHECK([s.choices.firstObject.text isEqual:@"左"] && [[s.choices valueForKey:@"text"] indexOfObject:@"做"]<3);
+    [s cancel];
+    CHECK([learn recordDeletion:@"做" code:@"zuo" script:0 cue:nil]==0);
+    CHECK(sqlite3_exec(db,"UPDATE preference SET updated=updated-15*86400;"
+        "UPDATE choice_evidence SET updated=updated-15*86400 WHERE word='做';",NULL,NULL,NULL)==SQLITE_OK);
+    type(s,host,@"zuo");
+    CHECK([s.choices.firstObject.text isEqual:@"做"] && !s.choices.firstObject.disfavored);
+    CHECK(press(s,host,@"1",18,0) && [host.document isEqual:@"做"]);
+    sqlite3_stmt *q=NULL;
+    CHECK(sqlite3_prepare_v2(db,"SELECT score FROM choice_evidence WHERE word='做'",-1,&q,NULL)==SQLITE_OK);
+    CHECK(sqlite3_step(q)==SQLITE_ROW && fabs(sqlite3_column_double(q,0)-0.8)<0.001);
+    sqlite3_finalize(q);
+    [s leave]; type(s,host,@"zuo");
+    CHECK(!s.choices.firstObject.disfavored && [s.choices.firstObject.text isEqual:@"做"]); [s cancel];
+    for (NSArray *sample in @[@[@"ji",@"𬯀"],@[@"yi",@"𬺈"]]) {
+        type(s,host,sample[0]);
+        NSUInteger i=[[s.choices valueForKey:@"text"] indexOfObject:sample[1]];
+        CHECK(i!=NSNotFound);
+        for (NSUInteger page=0;page<i/3;page++) CHECK(press(s,host,@".",47,0));
+        CHECK(press(s,host,[@(i%3+1) stringValue],18+i%3,0) && [host.document hasSuffix:sample[1]]);
+        [s leave];
+    }
+    sqlite3_close(db); [d removePersistentDomainForName:suite];
+    puts("PASS: legacy and recent penalties, three-row recovery, expired negative scores, and deep paging for ji and yi.");
+    return 0;
+}
 static int deletionTests(NSString *dir) {
     NSString *db=[dir stringByAppendingPathComponent:@"deletions.sqlite3"];
     NSString *suite=[@"test.rimewhale.delete." stringByAppendingString:NSUUID.UUID.UUIDString];
@@ -600,9 +642,8 @@ static int deletionTests(NSString *dir) {
     void (^settle)(void)=^{ [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.04]]; };
     type(s,h,@"zidong"); CHECK(press(s,h,@" ",49,0));
     press(s,h,@"",51,0); settle(); CHECK(score(@"zidong",@"自动",NO)==0);
-    press(s,h,@"",51,0); settle(); CHECK(fabs(score(@"zidong",@"自动",NO)+1.25)<0.001);
-    type(s,h,@"zidong"); CHECK(![s.choices.firstObject.text isEqual:@"自动"]);
-    CHECK([[s.choices valueForKey:@"text"] indexOfObject:@"自动"]<5);
+    press(s,h,@"",51,0); settle(); CHECK(fabs(score(@"zidong",@"自动",NO)+0.25)<0.001);
+    type(s,h,@"zidong"); CHECK([s.choices.firstObject.text isEqual:@"自动"]);
     CHECK(choose(s,h,@"自动")); CHECK(fabs(score(@"zidong",@"自动",NO)-0.8)<0.001);
     // A passed-through key which the host ignores is not a deletion.
     h.selectedRange=NSMakeRange(0,2);
@@ -611,14 +652,14 @@ static int deletionTests(NSString *dir) {
     [s leave]; [h.document setString:@"前"]; h.selectedRange=NSMakeRange(1,0);
     type(s,h,@"qiche"); CHECK(press(s,h,@" ",49,0)); type(s,h,@"youxiang"); CHECK(choose(s,h,@"油箱"));
     CHECK([h.document isEqual:@"前汽车油箱"]); h.selectedRange=NSMakeRange(3,2); press(s,h,@"",51,0); settle();
-    CHECK(fabs(score(@"youxiang",@"油箱",YES)+0.45)<0.001 && score(@"youxiang",@"油箱",NO)==0);
+    CHECK(fabs(score(@"youxiang",@"油箱",YES)-0.55)<0.001 && score(@"youxiang",@"油箱",NO)==0);
     type(s,h,@"youxiang"); CHECK(choose(s,h,@"邮箱"));
     CHECK(fabs(score(@"youxiang",@"油箱",YES)+3.2)<0.001 && fabs(score(@"youxiang",@"邮箱",YES)-4)<0.001);
     h.selectedRange=NSMakeRange(1,h.document.length-1); press(s,h,@"",117,0); settle();
-    CHECK([h.document isEqual:@"前"] && fabs(score(@"qiche",@"汽车",NO)+1.25)<0.001 && fabs(score(@"youxiang",@"邮箱",YES)-2.75)<0.001);
+    CHECK([h.document isEqual:@"前"] && fabs(score(@"qiche",@"汽车",NO)+0.25)<0.001 && fabs(score(@"youxiang",@"邮箱",YES)-3.75)<0.001);
     [s leave]; [h.document setString:@""]; h.selectedRange=NSMakeRange(0,0); type(s,h,@"nihao"); CHECK(press(s,h,@" ",49,0));
     h.selectedRange=NSMakeRange(0,0); press(s,h,@"",117,0); press(s,h,@"",117,0); settle();
-    CHECK(fabs(score(@"nihao",@"你好",NO)+1.25)<0.001);
+    CHECK(fabs(score(@"nihao",@"你好",NO)+0.25)<0.001);
     [s setPrivate:YES]; type(s,h,@"pingguo"); press(s,h,@" ",49,0); h.selectedRange=NSMakeRange(0,h.document.length); press(s,h,@"",51,0); settle();
     CHECK(score(@"pingguo",@"苹果",NO)==0);
     [s setPrivate:NO]; [s leave]; sqlite3_close(reader); [d removePersistentDomainForName:suite];
@@ -1074,6 +1115,7 @@ int RWTests(NSString *dataDir) {
     if (!result) result=sessionTests(dir);
     if (!result) result=adaptiveTests(dir);
     if (!result) result=deletionTests(dir);
+    if (!result) result=recoveryTests(dir);
     if (!result) result=englishLearningTests(dir);
     if (!result) result=generationTests(dir);
     if (!result) puts("PASS: real librime, simplified/traditional, candidate selection, mixed input, app modes, privacy, verified deletion, correction aliases and SQLite persistence.");
@@ -1535,8 +1577,8 @@ int RWNativeTest(RWLearning *learning) {
     [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
     CHECK(!editor.string.length);
     for (NSUInteger i=0;i<input.length;i++) CHECK(sendKey([input substringWithRange:NSMakeRange(i,1)],0));
-    CHECK(![session.choices.firstObject.text isEqual:@"自动"] && [[session.choices valueForKey:@"text"] indexOfObject:@"自动"]<5);
-    puts("PASS: native NSTextView selection deletion demotes the committed word.");
+    CHECK([session.choices.firstObject.text isEqual:@"自动"] && session.choices.firstObject.disfavored);
+    puts("PASS: native NSTextView selection deletion lowers confidence without losing the default.");
     [session cancel]; [editor setString:@""]; [editor setSelectedRange:NSMakeRange(0,0)];
     [defaults setInteger:5 forKey:@"languageShortcutV2"];
     [session setMode:RWAuto];

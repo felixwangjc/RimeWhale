@@ -74,7 +74,7 @@ static BOOL linkGrammar(void) {
     api->free_context(&ctx);
     return result;
 }
-- (NSArray<RWCandidate *> *)choices { return [self choicesUpTo:120]; }
+- (NSArray<RWCandidate *> *)choices { return [self choicesUpTo:160]; }
 - (NSArray<RWCandidate *> *)choicesUpTo:(NSUInteger)limit {
     NSMutableArray *items=[NSMutableArray array];
     RimeCandidateListIterator it;
