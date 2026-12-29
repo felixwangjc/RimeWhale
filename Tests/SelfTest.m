@@ -448,6 +448,15 @@ static int sessionTests(NSString *dir) {
         CHECK([s.choices.firstObject.text isEqual:sample[1]]);
         CHECK(press(s,host,@" ",49,0) && [host.document hasSuffix:sample[1]]);
     }
+    [s leave]; type(s,host,@"went");
+    CHECK([s.choices.firstObject.text isEqual:@"问题"] && [[s.choices valueForKey:@"text"] indexOfObject:@"went"]==4);
+    CHECK(press(s,host,@" ",49,0) && [host.document hasSuffix:@"问题"]);
+    type(s,host,@"went"); CHECK(press(s,host,@"\r",36,0) && [host.document hasSuffix:@"问题went"]);
+    type(s,host,@"went"); CHECK([s.choices.firstObject.text isEqual:@"问题"]); [s cancel];
+    type(s,host,@"hello"); CHECK(press(s,host,@" ",49,0) && press(s,host,@" ",49,0));
+    type(s,host,@"went"); CHECK([s.choices.firstObject.text isEqual:@"went"]); [s cancel];
+    [s setMode:RWEnglish]; type(s,host,@"went"); CHECK([s.choices.firstObject.text isEqual:@"went"]); [s cancel];
+    [s setMode:RWAuto];
     [s leave]; type(s,host,@"you"); CHECK(!s.choices.firstObject.english && [[s.choices valueForKey:@"text"] indexOfObject:@"you"]>=4);
     [s cancel]; [host.document setString:@""]; host.selectedRange=NSMakeRange(0,0);
     type(s,host,@"hello"); press(s,host,@" ",49,0); type(s,host,@"you");
@@ -1242,6 +1251,8 @@ int RWTypingTest(NSString *dataDir) {
     [defaults setBool:NO forKey:RWJevEnabled];
     RWLearning *learning=[[RWLearning alloc] initWithPath:[dir stringByAppendingPathComponent:@"typing.sqlite3"]];
     NSArray *cases=@[
+        @[@"简体",@"went",@"问题"],@[@"繁体",@"went",@"問題"],@[@"简体",@"bend",@"本地"],
+        @[@"简体",@"many",@"满意"],@[@"英文",@"chat",@"chat"],@[@"英文",@"Went",@"Went"],
         @[@"简体",@"nihao",@"你好"],@[@"简体",@"xiexie",@"谢谢"],@[@"简体",@"mingtian",@"明天"],
         @[@"简体",@"beijing",@"北京"],@[@"简体",@"gongzuo",@"工作"],@[@"简体",@"shujuku",@"数据库"],
         @[@"简体",@"tushuguan",@"图书馆"],@[@"简体",@"xiangjiao",@"香蕉"],@[@"简体",@"ziji",@"自己"],

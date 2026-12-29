@@ -38,6 +38,8 @@ cp scripts/nova-lm-only.cpp scripts/build-nova.sh "$res/Licenses/"
 sed 's/^  schema_id: whale$/  schema_id: whale_wanxiang/' Resources/whale.schema.yaml > "$res/Rime/build/whale_wanxiang.schema.yaml"
 sed '/^grammar:/,$d' Resources/whale.schema.yaml > "$res/Rime/build/whale.schema.yaml"
 awk -F '\t' '$1 !~ /^#/ && $2 ~ /^[a-z]+$/ {print $2}' "$ice/cn_dicts/8105.dict.yaml" | LC_ALL=C sort -u > "$res/syllables.txt"
+# Only high-weight Rime Ice phrases can displace an English word on a partial reading.
+awk -F '\t' '$2 ~ /^[a-z]+ [a-z]+$/ && $3+0 >= 500000 {split($2,s," "); print s[1] substr(s[2],1,1)}' "$ice/cn_dicts/base.dict.yaml" | LC_ALL=C sort -u > "$res/common-shortcodes.txt"
 python3 scripts/bundle.py "$bundle"
 ./scripts/build-native.sh
 native="$PWD/build/native-b11632"

@@ -1,6 +1,13 @@
 #import "English.h"
-static NSSet *words, *syllables;
+static NSSet *words, *syllables, *commonShortcodes;
 static NSDictionary<NSString *,NSString *> *canonical;
+static NSSet *wordList(NSString *name) {
+    NSString *file=[NSBundle.mainBundle pathForResource:name ofType:@"txt"];
+    NSString *list=file ? [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil] : nil;
+    NSMutableSet *set=[NSMutableSet setWithArray:[list componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @[]];
+    [set removeObject:@""];
+    return set.copy;
+}
 static void loadLexicon(void) {
     static dispatch_once_t once;
     dispatch_once(&once,^{
@@ -11,11 +18,8 @@ static void loadLexicon(void) {
         for (NSString *word in [@"API HTTP HTTPS SQL JSON HTML CSS XML CSV YAML URL SDK PDF USB CPU GPU RAM DNS TCP UDP SSH TLS UUID ASCII IDE CLI GUI UI UX JVM VPN WiFi GitHub JavaScript TypeScript Python Docker PostgreSQL MySQL SQLite Markdown macOS iOS OpenAI" componentsSeparatedByString:@" "])
             forms[word.lowercaseString]=word;
         canonical=forms.copy; [set addObjectsFromArray:canonical.allKeys]; [set removeObject:@""]; words=set.copy;
-        NSString *file=[NSBundle.mainBundle pathForResource:@"syllables" ofType:@"txt"];
-        NSString *list=file ? [NSString stringWithContentsOfFile:file encoding:NSUTF8StringEncoding error:nil] : nil;
-        NSMutableSet *syllableSet=[NSMutableSet setWithArray:[list componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @[]];
-        [syllableSet removeObject:@""];
-        syllables=syllableSet.copy;
+        syllables=wordList(@"syllables");
+        commonShortcodes=wordList(@"common-shortcodes");
     });
 }
 BOOL RWEnglishWord(NSString *token) { loadLexicon(); return token.length && [words containsObject:token.lowercaseString]; }
@@ -39,7 +43,8 @@ BOOL RWPreferEnglish(NSString *token,BOOL englishContext) {
     if (![token isEqual:token.lowercaseString]) return YES;
     if (token.length<2 || token.length>64 || !RWEnglishWord(token)) return NO;
     if (englishContext) return YES;
-    return !completePinyin(token);
+    // A spelling like wen + t is ambiguous too. Let the Chinese ranker choose the word.
+    return ![commonShortcodes containsObject:token] && !completePinyin(token);
 }
 
 // Prefer a whole English word whose two neighbours are complete pinyin.
